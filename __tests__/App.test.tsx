@@ -18,6 +18,19 @@ jest.mock('../src/services/firebaseAuth', () => ({
 jest.mock('../src/services/googleAuth', () => ({
   configureGoogleSignIn: () => {},
 }));
+// ProfileFormScreen pulls in @react-native-community/geolocation transitively
+// via locationService, which also needs a real native bridge.
+jest.mock('../src/services/locationService', () => ({
+  getCurrentLocation: async () => ({ latitude: 0, longitude: 0 }),
+  formatCoordinates: () => '',
+}));
+// profileService pulls in @react-native-async-storage/async-storage, which
+// ships an ES module build Jest can't parse without extra config.
+jest.mock('../src/services/profileService', () => ({
+  isProfileComplete: async () => false,
+  saveProfile: async () => {},
+  getProfile: async () => null,
+}));
 
 test('renders correctly', async () => {
   await ReactTestRenderer.act(() => {

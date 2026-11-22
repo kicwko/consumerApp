@@ -7,6 +7,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPhoneNumber,
   signOut,
+  updateProfile,
   type ConfirmationResult,
   type User,
 } from '@react-native-firebase/auth';
@@ -47,6 +48,15 @@ export function signInWithGoogleIdToken(idToken: string) {
 /** Signs the current user out. */
 export function signOutUser() {
   return signOut(auth);
+}
+
+/** Updates the signed-in user's display name (e.g. from the profile form). */
+export function updateUserDisplayName(name: string) {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return Promise.reject(new Error('No signed-in user to update.'));
+  }
+  return updateProfile(currentUser, { displayName: name.trim() });
 }
 
 /** Subscribes to auth state changes. Returns an unsubscribe function. */

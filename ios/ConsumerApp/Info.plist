@@ -35,7 +35,7 @@
 		<true/>
 	</dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string></string>
+	<string>Kweecko uses your location to auto-fill your address when booking services.</string>
 	<key>RCTNewArchEnabled</key>
 	<true/>
 	<key>CFBundleURLTypes</key>

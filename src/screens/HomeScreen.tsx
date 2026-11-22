@@ -7,6 +7,14 @@ import { typography } from '../theme/typography';
 
 type Props = {
   user: User;
+  /**
+   * Name just entered on the profile-completion form, if any. Firebase's
+   * auth-state listener doesn't re-fire after updateProfile(), so the
+   * `user` object held by the caller can be stale right after the form is
+   * submitted — this lets the caller hand over the fresh name directly
+   * instead of waiting on that stale object.
+   */
+  nameOverride?: string | null;
 };
 
 /**
@@ -14,7 +22,7 @@ type Props = {
  * signed-in identity with a welcome message — booking/catalog screens come
  * later.
  */
-export function HomeScreen({ user }: Props) {
+export function HomeScreen({ user, nameOverride }: Props) {
   const [signingOut, setSigningOut] = useState(false);
 
   const handleSignOut = async () => {
@@ -26,7 +34,7 @@ export function HomeScreen({ user }: Props) {
     }
   };
 
-  const displayName = getDisplayName(user);
+  const displayName = nameOverride?.trim() || getDisplayName(user);
 
   return (
     <View style={styles.screen}>

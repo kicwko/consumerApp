@@ -9,11 +9,13 @@ import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, StatusBar, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { HomeScreen } from './src/screens/HomeScreen';
+import { ProfileFormScreen } from './src/screens/ProfileFormScreen';
 import { RegisterScreen } from './src/screens/RegisterScreen';
 import { SignInScreen } from './src/screens/SignInScreen';
 import { WelcomeScreen } from './src/screens/WelcomeScreen';
 import { configureGoogleSignIn } from './src/services/googleAuth';
 import { subscribeToAuthState, type User } from './src/services/firebaseAuth';
+import { isProfileComplete } from './src/services/profileService';
 import { colors } from './src/theme/colors';
 
 type AuthScreen = 'welcome' | 'signin' | 'register';
@@ -22,6 +24,9 @@ function App() {
   const [authScreen, setAuthScreen] = useState<AuthScreen>('welcome');
   const [user, setUser] = useState<User | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [profileComplete, setProfileComplete] = useState(false);
+  const [checkingProfile, setCheckingProfile] = useState(false);
+  const [profileName, setProfileName] = useState<string | null>(null);
 
   useEffect(() => {
     configureGoogleSignIn();
@@ -32,15 +37,37 @@ function App() {
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    if (!user) {
+      setProfileComplete(false);
+      setProfileName(null);
+      return;
+    }
+    setCheckingProfile(true);
+    isProfileComplete(user.uid)
+      .then(setProfileComplete)
+      .finally(() => setCheckingProfile(false));
+  }, [user]);
+
   let content;
-  if (checkingAuth) {
+  if (checkingAuth || (user && checkingProfile)) {
     content = (
       <View style={styles.loadingScreen}>
         <ActivityIndicator color={colors.coral} size="large" />
       </View>
     );
+  } else if (user && !profileComplete) {
+    content = (
+      <ProfileFormScreen
+        uid={user.uid}
+        onComplete={name => {
+          setProfileName(name);
+          setProfileComplete(true);
+        }}
+      />
+    );
   } else if (user) {
-    content = <HomeScreen user={user} />;
+    content = <HomeScreen user={user} nameOverride={profileName} />;
   } else if (authScreen === 'signin') {
     content = (
       <SignInScreen
