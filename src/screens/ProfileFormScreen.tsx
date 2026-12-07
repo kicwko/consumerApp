@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -10,52 +11,176 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { GradientButton } from '../components/GradientButton';
 import { KweeckoLogo } from '../components/KweeckoLogo';
-import { updateUserDisplayName } from '../services/firebaseAuth';
+import { captureSelfie } from '../services/cameraService';
+import {
+  formatDobToIso,
+  formatIsoToDob,
+  getLoginMethod,
+  normalizeMobileNumber,
+  reverseGeocode,
+  updateCustomerData,
+  type CustomerRecord,
+} from '../services/consumerApi';
+import {
+  signOutUser,
+  updateUserDisplayName,
+  type User,
+} from '../services/firebaseAuth';
 import {
   formatCoordinates,
   getCurrentLocation,
+  type Coordinates,
 } from '../services/locationService';
 import { saveProfile, type Gender } from '../services/profileService';
-import { colors } from '../theme/colors';
+import { colors, elevation } from '../theme/colors';
 import { typography } from '../theme/typography';
 
 type Props = {
-  uid: string;
+  user: User;
+  existingCustomer?: CustomerRecord | null;
   onComplete: (name: string) => void;
 };
 
-const GENDER_OPTIONS: { label: string; value: Gender }[] = [
-  { label: 'Male', value: 'male' },
-  { label: 'Female', value: 'female' },
-  { label: 'Other', value: 'other' },
+const GENDER_OPTIONS: { label: string; apiValue: 'Male' | 'Female' | 'Other'; value: Gender }[] = [
+  { label: 'Male', apiValue: 'Male', value: 'male' },
+  { label: 'Female', apiValue: 'Female', value: 'female' },
+  { label: 'Other', apiValue: 'Other', value: 'other' },
 ];
 
+function parseInitialGender(raw?: string): Gender {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === 'male' || normalized === 'female' || normalized === 'other') {
+    return normalized;
+  }
+  return 'male';
+}
+
+function formatDobInput(text: string): string {
+  const digits = text.replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 2) {
+    return digits;
+  }
+  if (digits.length <= 4) {
+    return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  }
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+}
+
 /**
- * One-time profile completion form shown right after login, before the
- * user reaches the home screen. Styled to match the Sign In / Welcome
- * screens (same logo, colors, input/button styles).
+ * Resident onboarding form shown after login when getCustomerData reports a
+ * new customer. Prefills and locks the login identifier (mobile number for
+ * phone auth, email address for Google/email auth) and submits to
+ * PUT /api/consumers/updateCustomerData.
  */
-export function ProfileFormScreen({ uid, onComplete }: Props) {
-  const [name, setName] = useState('');
-  const [dob, setDob] = useState('');
-  const [gender, setGender] = useState<Gender | null>(null);
-  const [address, setAddress] = useState('');
+export function ProfileFormScreen({ user, existingCustomer, onComplete }: Props) {
+  const insets = useSafeAreaInsets();
+  const loginMethod = useMemo(() => getLoginMethod(user), [user]);
+
+  const authPhone = user.phoneNumber?.trim() || '';
+  const authEmail = user.email?.trim() || '';
+
+  const isMobileLocked = loginMethod === 'mobile' && Boolean(authPhone);
+  const isEmailLocked =
+    (loginMethod === 'google' || loginMethod === 'email') && Boolean(authEmail);
+
+  const [fullName, setFullName] = useState(
+    existingCustomer?.name?.trim() || user.displayName?.trim() || '',
+  );
+  const [emailAddress, setEmailAddress] = useState(
+    isEmailLocked ? authEmail : existingCustomer?.email?.trim() || authEmail,
+  );
+  const [mobileNumber, setMobileNumber] = useState(
+    isMobileLocked
+      ? authPhone
+      : existingCustomer?.mobileNumber?.trim() || authPhone,
+  );
+  const [dob, setDob] = useState(
+    existingCustomer?.dateOfBirth
+      ? formatIsoToDob(existingCustomer.dateOfBirth)
+      : '',
+  );
+  const [gender, setGender] = useState<Gender>(
+    parseInitialGender(existingCustomer?.gender),
+  );
+  const [societyName, setSocietyName] = useState('');
+  const [streetAddress, setStreetAddress] = useState(
+    existingCustomer?.location?.address?.trim() || '',
+  );
+  const [coords, setCoords] = useState<Coordinates | null>(() => {
+    const lat =
+      existingCustomer?.location?.lat ?? existingCustomer?.location?.latitude;
+    const lng =
+      existingCustomer?.location?.long ?? existingCustomer?.location?.longitude;
+    if (typeof lat === 'number' && typeof lng === 'number') {
+      return { latitude: lat, longitude: lng };
+    }
+    return null;
+  });
+
+  const [photoUri, setPhotoUri] = useState<string | null>(
+    existingCustomer?.photo || user.photoURL || null,
+  );
+  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
+  const [capturingSelfie, setCapturingSelfie] = useState(false);
+  const [photoFeedback, setPhotoFeedback] = useState<string | null>(null);
   const [detectingLocation, setDetectingLocation] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleCaptureSelfie = async () => {
+    if (capturingSelfie) {
+      return;
+    }
+    setPhotoFeedback(null);
+    setError(null);
+    setCapturingSelfie(true);
+    try {
+      const selfie = await captureSelfie();
+      if (selfie) {
+        setPhotoUri(selfie.uri);
+        setPhotoDataUrl(selfie.dataUrl);
+        setPhotoFeedback('Selfie captured');
+      }
+    } catch (err) {
+      setPhotoFeedback(
+        (err as { message?: string } | null)?.message ??
+        'Could not open camera. Please try again.',
+      );
+    } finally {
+      setCapturingSelfie(false);
+    }
+  };
 
   const handleDetectLocation = async () => {
     setError(null);
     setDetectingLocation(true);
     try {
-      const coords = await getCurrentLocation();
-      const placeholder = formatCoordinates(coords);
-      setAddress(prev => (prev.trim() ? `${prev.trim()}\n${placeholder}` : placeholder));
+      const detected = await getCurrentLocation();
+      setCoords(detected);
+
+      const geocoded = await reverseGeocode(
+        detected.latitude,
+        detected.longitude,
+      );
+      const resolvedAddress =
+        geocoded?.address ||
+        [geocoded?.street, geocoded?.neighbourhood, geocoded?.city, geocoded?.state, geocoded?.pincode || geocoded?.postalCode]
+          .filter(Boolean)
+          .join(', ');
+
+      if (resolvedAddress) {
+        setStreetAddress(resolvedAddress);
+      } else if (!streetAddress.trim()) {
+        setStreetAddress(formatCoordinates(detected));
+      }
     } catch (err) {
       setError(
         (err as { message?: string } | null)?.message ??
-          'Could not detect your location. Please enter your address manually.',
+        'Could not detect your location. Please enter your locality manually.',
       );
     } finally {
       setDetectingLocation(false);
@@ -63,28 +188,44 @@ export function ProfileFormScreen({ uid, onComplete }: Props) {
   };
 
   const validate = (): string | null => {
-    if (!name.trim()) {
-      return 'Please enter your name.';
+    if (!fullName.trim()) {
+      return 'Please enter your full name.';
     }
-    if (!/^\d{2}\/\d{2}\/\d{4}$/.test(dob.trim())) {
+    const trimmedEmail = emailAddress.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      return 'Please enter a valid email address.';
+    }
+    const phoneDigits = normalizeMobileNumber(mobileNumber).replace(/\D/g, '');
+    if (phoneDigits.length < 10) {
+      return 'Please enter a valid 10-digit mobile number.';
+    }
+    const cleanDob = dob.trim();
+    if (!/^\d{2}\/\d{2}\/\d{4}$/.test(cleanDob)) {
       return 'Enter your date of birth as DD/MM/YYYY.';
     }
-    const [day, month, year] = dob.trim().split('/').map(Number);
+    const [day, month, year] = cleanDob.split('/').map(Number);
+    const parsedDate = new Date(year, month - 1, day);
     const isValidDate =
       month >= 1 &&
       month <= 12 &&
       day >= 1 &&
       day <= 31 &&
       year >= 1900 &&
-      year <= new Date().getFullYear();
+      year <= new Date().getFullYear() &&
+      parsedDate.getFullYear() === year &&
+      parsedDate.getMonth() === month - 1 &&
+      parsedDate.getDate() === day;
     if (!isValidDate) {
       return 'That date of birth looks invalid.';
     }
     if (!gender) {
       return 'Please select your gender.';
     }
-    if (!address.trim()) {
-      return 'Please enter your complete address.';
+    if (!societyName.trim()) {
+      return 'Please enter your gated society or apartment name.';
+    }
+    if (!streetAddress.trim()) {
+      return 'Please enter your street or locality.';
     }
     return null;
   };
@@ -95,28 +236,74 @@ export function ProfileFormScreen({ uid, onComplete }: Props) {
       setError(validationError);
       return;
     }
+
     setError(null);
     setSubmitting(true);
+    const trimmedName = fullName.trim();
+    const trimmedEmail = emailAddress.trim().toLowerCase();
+    const normalizedPhone = normalizeMobileNumber(mobileNumber);
+    const selectedGender =
+      GENDER_OPTIONS.find(opt => opt.value === gender)?.apiValue ?? 'Other';
+    const combinedAddress = [societyName.trim(), streetAddress.trim()]
+      .filter(Boolean)
+      .join(', ');
+
     try {
-      await saveProfile(uid, {
-        name: name.trim(),
-        dob: dob.trim(),
-        gender: gender as Gender,
-        address: address.trim(),
-      });
+      await updateCustomerData(
+        user,
+        {
+          name: trimmedName,
+          email: trimmedEmail,
+          mobileNumber: normalizedPhone,
+          gender: selectedGender,
+          dateOfBirth: formatDobToIso(dob.trim()),
+          location: {
+            address: combinedAddress,
+            ...(coords ? { lat: coords.latitude, long: coords.longitude } : {}),
+          },
+          ...(photoDataUrl ? { photo: photoDataUrl } : {}),
+        },
+        existingCustomer,
+      );
+
       try {
-        await updateUserDisplayName(name);
+        await saveProfile(user.uid, {
+          name: trimmedName,
+          email: trimmedEmail,
+          mobileNumber: normalizedPhone,
+          dob: dob.trim(),
+          gender: gender as Gender,
+          societyName: societyName.trim(),
+          streetAddress: streetAddress.trim(),
+          address: combinedAddress,
+        });
       } catch {
-        // Non-fatal: the local profile save above is what unblocks the app.
+        // Non-fatal: remote update succeeded.
       }
-      onComplete(name.trim());
+
+      try {
+        await updateUserDisplayName(trimmedName);
+      } catch {
+        // Non-fatal: remote update succeeded.
+      }
+
+      onComplete(trimmedName);
     } catch (err) {
       setError(
         (err as { message?: string } | null)?.message ??
-          'Could not save your profile. Please try again.',
+        'Could not update your profile. Please try again.',
       );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await signOutUser();
+    } finally {
+      setSigningOut(false);
     }
   };
 
@@ -124,15 +311,86 @@ export function ProfileFormScreen({ uid, onComplete }: Props) {
     <KeyboardAvoidingView
       style={styles.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled">
+      {/* Top Bar */}
+      <View style={[styles.topBar, { paddingTop: Math.max(insets.top, 12) }]}>
+        <View style={styles.topBarSide} />
         <KweeckoLogo compact />
+        <TouchableOpacity
+          style={styles.topBarAction}
+          onPress={handleSignOut}
+          disabled={signingOut || submitting}>
+          <Text style={styles.signOutLink}>
+            {signingOut ? '...' : 'Sign Out'}
+          </Text>
+        </TouchableOpacity>
+      </View>
 
-        <Text style={styles.heading}>Complete Your Profile</Text>
-        <Text style={styles.subtext}>
-          Tell us a bit about yourself to personalize your experience.
-        </Text>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}>
+        {/* Header Greeting */}
+        <View style={styles.greetingBlock}>
+          <Text style={styles.heading}>Welcome to Kweecko! {'\uD83D\uDC4B'}</Text>
+          <Text style={styles.subtext}>
+            Set up your resident profile to unlock instant verified society
+            services and seamless gate approvals.
+          </Text>
+        </View>
+
+        {/* Resident Photo Card */}
+        <View style={styles.photoCard}>
+          <View style={styles.avatarWrapper}>
+            <View style={styles.avatarCircle}>
+              {photoUri ? (
+                <Image
+                  source={{ uri: photoUri }}
+                  style={styles.avatarImage}
+                />
+              ) : (
+                <Text style={styles.avatarPlaceholderIcon}>{'\uD83D\uDC64'}</Text>
+              )}
+            </View>
+            <TouchableOpacity
+              accessibilityLabel="Change photo"
+              testID="change-pic-camera-btn"
+              style={styles.cameraButton}
+              onPress={handleCaptureSelfie}
+              disabled={capturingSelfie}
+              activeOpacity={0.85}>
+              <Text style={styles.cameraButtonIcon}>{'\uD83D\uDCF7'}</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.photoTextCol}>
+            <View style={styles.photoHeaderRow}>
+              <Text style={styles.photoTitle}>Resident Photo</Text>
+              <View style={styles.recommendedPill}>
+                <Text style={styles.recommendedText}>Recommended</Text>
+              </View>
+            </View>
+            <Text style={styles.photoDesc}>
+              Helps verified service technicians identify you safely at the gate.
+            </Text>
+            <TouchableOpacity
+              style={styles.captureSelfieButton}
+              onPress={handleCaptureSelfie}
+              disabled={capturingSelfie}
+              activeOpacity={0.85}>
+              {capturingSelfie ? (
+                <ActivityIndicator color={colors.primaryContainer} size="small" />
+              ) : (
+                <Text style={styles.captureSelfieText}>
+                  {photoDataUrl ? 'Retake Selfie' : 'Capture Selfie'}
+                </Text>
+              )}
+            </TouchableOpacity>
+            {photoFeedback && (
+              <Text style={styles.photoHint}>{photoFeedback}</Text>
+            )}
+          </View>
+        </View>
 
         {error && (
           <View style={styles.errorBox}>
@@ -140,200 +398,529 @@ export function ProfileFormScreen({ uid, onComplete }: Props) {
           </View>
         )}
 
-        <Text style={styles.label}>Name</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Your full name"
-          placeholderTextColor={colors.textMuted}
-          value={name}
-          onChangeText={setName}
-        />
+        {/* Form Fields */}
+        <View style={styles.formStack}>
+          {/* Full Name */}
+          <FieldGroup label="Full Name">
+            <View style={styles.inputShell}>
+              <Text style={styles.inputIcon}>{'\uD83E\uDEAA'}</Text>
+              <TextInput
+                style={styles.inputText}
+                placeholder="Enter your official name"
+                placeholderTextColor={colors.outline}
+                value={fullName}
+                onChangeText={setFullName}
+                autoCapitalize="words"
+              />
+            </View>
+          </FieldGroup>
 
-        <Text style={styles.label}>Date of Birth</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="DD/MM/YYYY"
-          placeholderTextColor={colors.textMuted}
-          keyboardType="number-pad"
-          maxLength={10}
-          value={dob}
-          onChangeText={setDob}
-        />
+          {/* Email Address */}
+          <FieldGroup
+            label="Email Address"
+            badge={isEmailLocked ? 'Verified' : undefined}>
+            <View
+              style={[
+                styles.inputShell,
+                isEmailLocked && styles.inputShellDisabled,
+              ]}>
+              <Text style={styles.inputIcon}>{'\u2709\uFE0F'}</Text>
+              <TextInput
+                style={[
+                  styles.inputText,
+                  isEmailLocked && styles.inputTextDisabled,
+                ]}
+                placeholder="e.g. rohit.sharma@example.com"
+                placeholderTextColor={colors.outline}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                value={emailAddress}
+                onChangeText={setEmailAddress}
+                editable={!isEmailLocked}
+                selectTextOnFocus={!isEmailLocked}
+              />
+              {isEmailLocked && (
+                <Text style={styles.lockGlyph}>{'\uD83D\uDD12'}</Text>
+              )}
+            </View>
+          </FieldGroup>
 
-        <Text style={styles.label}>Gender</Text>
-        <View style={styles.genderRow}>
-          {GENDER_OPTIONS.map(option => {
-            const selected = gender === option.value;
-            return (
-              <TouchableOpacity
-                key={option.value}
-                style={[styles.genderPill, selected && styles.genderPillSelected]}
-                onPress={() => setGender(option.value)}
-                activeOpacity={0.85}>
-                <Text
-                  style={[
-                    styles.genderPillText,
-                    selected && styles.genderPillTextSelected,
-                  ]}>
-                  {option.label}
+          {/* Mobile Number */}
+          <FieldGroup
+            label="Mobile Number"
+            badge={isMobileLocked ? 'Verified' : undefined}>
+            <View
+              style={[
+                styles.inputShell,
+                isMobileLocked && styles.inputShellDisabled,
+              ]}>
+              <Text style={styles.inputIcon}>{'\uD83D\uDCDE'}</Text>
+              <TextInput
+                style={[
+                  styles.inputText,
+                  isMobileLocked && styles.inputTextDisabled,
+                ]}
+                placeholder="+91 98765 43210"
+                placeholderTextColor={colors.outline}
+                keyboardType="phone-pad"
+                value={mobileNumber}
+                onChangeText={setMobileNumber}
+                editable={!isMobileLocked}
+                selectTextOnFocus={!isMobileLocked}
+              />
+              {isMobileLocked && (
+                <Text style={styles.lockGlyph}>{'\uD83D\uDD12'}</Text>
+              )}
+            </View>
+          </FieldGroup>
+
+          {/* Date of Birth */}
+          <FieldGroup label="Date of Birth">
+            <View style={styles.inputShell}>
+              <Text style={styles.inputIcon}>{'\uD83D\uDCC5'}</Text>
+              <TextInput
+                style={styles.inputText}
+                placeholder="DD/MM/YYYY"
+                placeholderTextColor={colors.outline}
+                keyboardType="number-pad"
+                maxLength={10}
+                value={dob}
+                onChangeText={text => setDob(formatDobInput(text))}
+              />
+            </View>
+          </FieldGroup>
+
+          {/* Gender Segmented Control */}
+          <FieldGroup label="Gender">
+            <View style={styles.genderTrack}>
+              {GENDER_OPTIONS.map(option => {
+                const selected = gender === option.value;
+                return (
+                  <TouchableOpacity
+                    key={option.value}
+                    style={[
+                      styles.genderPill,
+                      selected && styles.genderPillSelected,
+                    ]}
+                    onPress={() => setGender(option.value)}
+                    activeOpacity={0.85}>
+                    <Text
+                      style={[
+                        styles.genderPillText,
+                        selected && styles.genderPillTextSelected,
+                      ]}>
+                      {option.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </FieldGroup>
+
+          {/* Gated Society / Apartment Name */}
+          <FieldGroup label="Gated Society / Apartment Name">
+            <View style={styles.inputShell}>
+              <Text style={styles.inputIcon}>{'\uD83C\uDFE2'}</Text>
+              <TextInput
+                style={styles.inputText}
+                placeholder="e.g. Prestige Lakeview, Flat 402"
+                placeholderTextColor={colors.outline}
+                value={societyName}
+                onChangeText={setSocietyName}
+              />
+            </View>
+          </FieldGroup>
+
+          {/* Street / Locality */}
+          <FieldGroup label="Street / Locality">
+            <View style={styles.inputShell}>
+              <Text style={styles.inputIcon}>{'\uD83D\uDCCD'}</Text>
+              <TextInput
+                style={styles.inputText}
+                placeholder="Locality, Landmark"
+                placeholderTextColor={colors.outline}
+                value={streetAddress}
+                onChangeText={setStreetAddress}
+              />
+            </View>
+          </FieldGroup>
+
+          {/* GPS Location Card */}
+          <View style={styles.gpsCard}>
+            <View style={styles.gpsInfo}>
+              <Text style={styles.gpsTitle}>GPS Location</Text>
+              <Text style={styles.gpsSubtitle}>
+                {coords
+                  ? formatCoordinates(coords)
+                  : 'Auto-fill your locality with device GPS'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.gpsButton}
+              onPress={handleDetectLocation}
+              disabled={detectingLocation}
+              activeOpacity={0.85}>
+              {detectingLocation ? (
+                <ActivityIndicator color={colors.primaryContainer} size="small" />
+              ) : (
+                <Text style={styles.gpsButtonText}>
+                  {coords ? 'Recalibrate' : 'Detect GPS'}
                 </Text>
-              </TouchableOpacity>
-            );
-          })}
+              )}
+            </TouchableOpacity>
+          </View>
         </View>
-
-        <Text style={styles.label}>Complete Address</Text>
-        <TextInput
-          style={[styles.input, styles.addressInput]}
-          placeholder="House/Flat No., Street, Area, City, Pincode"
-          placeholderTextColor={colors.textMuted}
-          multiline
-          numberOfLines={4}
-          value={address}
-          onChangeText={setAddress}
-        />
-
-        <TouchableOpacity
-          style={styles.detectButton}
-          onPress={handleDetectLocation}
-          disabled={detectingLocation}
-          activeOpacity={0.85}>
-          {detectingLocation ? (
-            <ActivityIndicator color={colors.coral} />
-          ) : (
-            <Text style={styles.detectButtonText}>📍 Detect My Location</Text>
-          )}
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.primaryButton}
-          onPress={handleSubmit}
-          disabled={submitting}
-          activeOpacity={0.85}>
-          {submitting ? (
-            <ActivityIndicator color={colors.white} />
-          ) : (
-            <Text style={styles.primaryButtonText}>Save & Continue</Text>
-          )}
-        </TouchableOpacity>
       </ScrollView>
+
+      {/* Sticky Bottom Action Area */}
+      <View
+        style={[
+          styles.stickyFooter,
+          { paddingBottom: Math.max(insets.bottom, 16) },
+        ]}>
+        <GradientButton
+          label="Complete Profile"
+          rightSymbol={'\u2192'}
+          borderRadius={14}
+          loading={submitting}
+          onPress={handleSubmit}
+        />
+      </View>
     </KeyboardAvoidingView>
+  );
+}
+
+function FieldGroup({
+  label,
+  badge,
+  children,
+}: {
+  label: string;
+  badge?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={styles.fieldGroup}>
+      <View style={styles.labelRow}>
+        <Text style={styles.label}>{label}</Text>
+        {badge ? (
+          <View style={styles.verifiedBadge}>
+            <Text style={styles.verifiedBadgeText}>{badge}</Text>
+          </View>
+        ) : null}
+      </View>
+      {children}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: colors.backgroundPeach,
+    backgroundColor: colors.surface,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.surfaceContainerHigh,
+  },
+  topBarSide: {
+    width: 64,
+  },
+  topBarAction: {
+    width: 64,
+    alignItems: 'flex-end',
+  },
+  signOutLink: {
+    fontFamily: typography.fontFamily,
+    fontWeight: typography.weightSemibold,
+    fontSize: 13,
+    color: colors.outline,
+  },
+  scroll: {
+    flex: 1,
   },
   content: {
-    flexGrow: 1,
-    paddingHorizontal: 24,
-    paddingTop: 24,
-    paddingBottom: 48,
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    paddingBottom: 32,
+  },
+  greetingBlock: {
+    gap: 6,
+    marginBottom: 20,
   },
   heading: {
     fontFamily: typography.fontFamily,
     fontWeight: typography.weightBold,
     fontSize: 28,
-    color: colors.textDark,
-    marginTop: 24,
+    lineHeight: 34,
+    letterSpacing: -0.4,
+    color: colors.onSurface,
   },
   subtext: {
     fontFamily: typography.fontFamily,
-    fontSize: 15,
-    lineHeight: 22,
-    color: colors.textMuted,
-    marginTop: 8,
-    marginBottom: 20,
+    fontSize: 14,
+    lineHeight: 20,
+    color: colors.onSurfaceVariant,
+  },
+  photoCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    padding: 16,
+    borderRadius: 16,
+    backgroundColor: colors.surfaceContainerLowest,
+    marginBottom: 22,
+    ...elevation.shadowSm,
+  },
+  avatarWrapper: {
+    position: 'relative',
+  },
+  avatarCircle: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    backgroundColor: colors.surfaceContainer,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImage: {
+    width: 76,
+    height: 76,
+  },
+  avatarPlaceholderIcon: {
+    fontSize: 32,
+  },
+  cameraButton: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.primaryContainer,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...elevation.shadowMd,
+  },
+  cameraButtonIcon: {
+    fontSize: 13,
+  },
+  photoTextCol: {
+    flex: 1,
+  },
+  photoHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  photoTitle: {
+    fontFamily: typography.fontFamily,
+    fontWeight: typography.weightSemibold,
+    fontSize: 14,
+    color: colors.onSurface,
+  },
+  recommendedPill: {
+    backgroundColor: 'rgba(99, 251, 211, 0.35)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  recommendedText: {
+    fontFamily: typography.fontFamily,
+    fontWeight: typography.weightBold,
+    fontSize: 11,
+    color: colors.colorSecondary,
+  },
+  photoDesc: {
+    fontFamily: typography.fontFamily,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.onSurfaceVariant,
+    marginTop: 4,
+  },
+  photoHint: {
+    fontFamily: typography.fontFamily,
+    fontSize: 12,
+    color: colors.primaryContainer,
+    marginTop: 6,
+  },
+  captureSelfieButton: {
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: colors.surfaceContainerLow,
+    borderWidth: 1,
+    borderColor: colors.primaryFixedDim,
+  },
+  captureSelfieText: {
+    fontFamily: typography.fontFamily,
+    fontWeight: typography.weightSemibold,
+    fontSize: 12,
+    color: colors.primaryContainer,
   },
   errorBox: {
-    backgroundColor: '#FFEAEA',
-    borderColor: colors.coral,
-    borderWidth: 1,
+    backgroundColor: colors.errorContainer,
     borderRadius: 12,
     padding: 12,
-    marginBottom: 16,
+    marginBottom: 18,
   },
   errorText: {
     fontFamily: typography.fontFamily,
-    fontSize: 14,
-    color: colors.coral,
-    lineHeight: 20,
+    fontSize: 13,
+    lineHeight: 19,
+    color: colors.onErrorContainer,
+    fontWeight: typography.weightSemibold,
+  },
+  formStack: {
+    gap: 16,
+  },
+  fieldGroup: {
+    gap: 6,
+  },
+  labelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   label: {
     fontFamily: typography.fontFamily,
     fontWeight: typography.weightSemibold,
-    fontSize: 14,
-    color: colors.textDark,
-    marginBottom: 8,
-    marginTop: 12,
+    fontSize: 12,
+    letterSpacing: 0.2,
+    color: colors.onSurface,
   },
-  input: {
-    backgroundColor: colors.white,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    fontSize: 15,
-    color: colors.textDark,
+  verifiedBadge: {
+    backgroundColor: colors.badgeActiveBg,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
   },
-  addressInput: {
-    minHeight: 90,
-    textAlignVertical: 'top',
+  verifiedBadgeText: {
+    fontFamily: typography.fontFamily,
+    fontWeight: typography.weightSemibold,
+    fontSize: 11,
+    color: colors.badgeActiveText,
   },
-  genderRow: {
+  inputShell: {
     flexDirection: 'row',
-    gap: 10,
+    alignItems: 'center',
+    height: 48,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: colors.surfaceContainerLowest,
+    borderWidth: 1,
+    borderColor: colors.surfaceContainerHigh,
+  },
+  inputShellDisabled: {
+    backgroundColor: colors.surfaceContainerLow,
+    borderColor: colors.surfaceContainerHighest,
+  },
+  inputIcon: {
+    fontSize: 16,
+    marginRight: 10,
+  },
+  inputText: {
+    flex: 1,
+    fontFamily: typography.fontFamily,
+    fontSize: 14,
+    color: colors.onSurface,
+    paddingVertical: 0,
+  },
+  inputTextDisabled: {
+    color: colors.onSurfaceVariant,
+  },
+  lockGlyph: {
+    fontSize: 14,
+    marginLeft: 8,
+  },
+  genderTrack: {
+    flexDirection: 'row',
+    gap: 4,
+    padding: 4,
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: colors.surfaceContainer,
+    alignItems: 'center',
   },
   genderPill: {
     flex: 1,
-    borderRadius: 999,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    paddingVertical: 12,
+    height: 38,
+    borderRadius: 10,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   genderPillSelected: {
-    borderColor: colors.coral,
-    backgroundColor: colors.badgeBackground,
+    backgroundColor: colors.surfaceContainerLowest,
+    ...elevation.shadowSm,
   },
   genderPillText: {
     fontFamily: typography.fontFamily,
     fontWeight: typography.weightSemibold,
-    fontSize: 14,
-    color: colors.textMuted,
+    fontSize: 12,
+    color: colors.onSurfaceVariant,
   },
   genderPillTextSelected: {
-    color: colors.coral,
+    color: colors.primaryDark,
+    fontWeight: typography.weightBold,
   },
-  detectButton: {
-    borderRadius: 999,
-    borderWidth: 1.5,
-    borderColor: colors.coral,
-    paddingVertical: 14,
+  gpsCard: {
+    flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 20,
+    justifyContent: 'space-between',
+    gap: 12,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: colors.surfaceContainerLow,
+    borderWidth: 1,
+    borderColor: colors.surfaceContainerHigh,
   },
-  detectButtonText: {
+  gpsInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  gpsTitle: {
     fontFamily: typography.fontFamily,
     fontWeight: typography.weightSemibold,
-    fontSize: 15,
-    color: colors.coral,
+    fontSize: 13,
+    color: colors.onSurface,
   },
-  primaryButton: {
-    backgroundColor: colors.coral,
-    borderRadius: 999,
-    paddingVertical: 16,
+  gpsSubtitle: {
+    fontFamily: typography.fontFamily,
+    fontSize: 12,
+    color: colors.onSurfaceVariant,
+  },
+  gpsButton: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: colors.primaryFixedDim,
+    minWidth: 92,
     alignItems: 'center',
-    marginTop: 16,
   },
-  primaryButtonText: {
+  gpsButtonText: {
     fontFamily: typography.fontFamily,
     fontWeight: typography.weightSemibold,
-    fontSize: 16,
-    color: colors.white,
+    fontSize: 12,
+    color: colors.primaryContainer,
+  },
+  stickyFooter: {
+    paddingHorizontal: 20,
+    paddingTop: 14,
+    backgroundColor: colors.surface,
+    borderTopWidth: 1,
+    borderTopColor: colors.surfaceContainerHigh,
+    ...elevation.shadowMd,
   },
 });

@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -9,6 +8,7 @@ import {
   TextInput,
   TouchableOpacity,
 } from 'react-native';
+import { GradientButton } from '../components/GradientButton';
 import { KweeckoLogo } from '../components/KweeckoLogo';
 import { registerWithEmail } from '../services/firebaseAuth';
 import { colors } from '../theme/colors';
@@ -97,17 +97,12 @@ export function RegisterScreen({ onBack, onGoToSignIn }: Props) {
           onChangeText={setConfirmPassword}
         />
 
-        <TouchableOpacity
-          style={styles.primaryButton}
+        <GradientButton
+          label="Create Account"
+          loading={submitting}
           onPress={handleRegister}
-          disabled={submitting}
-          activeOpacity={0.85}>
-          {submitting ? (
-            <ActivityIndicator color={colors.white} />
-          ) : (
-            <Text style={styles.primaryButtonText}>Create Account</Text>
-          )}
-        </TouchableOpacity>
+          style={styles.primaryCta}
+        />
 
         <TouchableOpacity onPress={onGoToSignIn} style={styles.linkRow}>
           <Text style={styles.linkText}>
@@ -186,18 +181,8 @@ const styles = StyleSheet.create({
     color: colors.textDark,
     marginBottom: 12,
   },
-  primaryButton: {
-    backgroundColor: colors.coral,
-    borderRadius: 999,
-    paddingVertical: 16,
-    alignItems: 'center',
+  primaryCta: {
     marginTop: 8,
-  },
-  primaryButtonText: {
-    fontFamily: typography.fontFamily,
-    fontWeight: typography.weightSemibold,
-    fontSize: 16,
-    color: colors.white,
   },
   linkRow: {
     alignItems: 'center',

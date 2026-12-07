@@ -34,6 +34,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Kweecko uses your camera to capture your resident selfie for gate verification.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Kweecko uses your location to auto-fill your address when booking services.</string>
 	<key>RCTNewArchEnabled</key>

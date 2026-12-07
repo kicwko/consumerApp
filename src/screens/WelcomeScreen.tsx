@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { GradientButton } from '../components/GradientButton';
 import { KweeckoLogo } from '../components/KweeckoLogo';
 import { colors } from '../theme/colors';
 import { typography } from '../theme/typography';
@@ -41,12 +42,11 @@ export function WelcomeScreen({ onSignIn, onRegister }: Props) {
         right inside your society, with transparent flat pricing.
       </Text>
 
-      <TouchableOpacity
-        style={styles.primaryButton}
-        onPress={onSignIn}
-        activeOpacity={0.85}>
-        <Text style={styles.primaryButtonText}>Sign In</Text>
-      </TouchableOpacity>
+      <GradientButton
+        label="Sign In"
+        onPress={() => onSignIn?.()}
+        style={styles.primaryCta}
+      />
 
       <TouchableOpacity
         style={styles.secondaryButton}
@@ -110,18 +110,8 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     marginTop: 16,
   },
-  primaryButton: {
-    backgroundColor: colors.coral,
-    borderRadius: 999,
-    paddingVertical: 16,
-    alignItems: 'center',
+  primaryCta: {
     marginTop: 32,
-  },
-  primaryButtonText: {
-    fontFamily: typography.fontFamily,
-    fontWeight: typography.weightSemibold,
-    fontSize: 16,
-    color: colors.white,
   },
   secondaryButton: {
     borderRadius: 999,
