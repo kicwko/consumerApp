@@ -11,6 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { AddressFormModal, type AddressFormSubmitPayload } from '../../components/AddressFormModal';
 import { type SelectedServiceItem } from '../../components/SubServiceSheet';
 import {
   ArrowForwardIcon,
@@ -127,6 +128,7 @@ export function HomeServicesTab({
 }: Props) {
   const [segment, setSegment] = useState<SegmentFilter>('ALL');
   const [addressModalVisible, setAddressModalVisible] = useState(false);
+  const [addFormVisible, setAddFormVisible] = useState(false);
   const [addressInput, setAddressInput] = useState('');
   const [savingAddress, setSavingAddress] = useState(false);
   const [detectingGps, setDetectingGps] = useState(false);
@@ -231,16 +233,39 @@ export function HomeServicesTab({
     }
   };
 
-  const handleSaveAddress = async (overrideAddress?: string) => {
-    const nextAddress = (overrideAddress ?? addressInput).trim();
+  const handleSaveAddress = async (
+    overrideSaved?: {
+      address: string;
+      contactName?: string;
+      contactPhone?: string;
+      lat?: number | null;
+      long?: number | null;
+      label?: string;
+    },
+  ) => {
+    const nextAddress = (overrideSaved?.address ?? addressInput).trim();
     if (!nextAddress) {
       setAddressError('Please enter your society or apartment address.');
       return;
     }
     if (!customer) {
       setAddressModalVisible(false);
+      setAddFormVisible(false);
       return;
     }
+
+    const nextLat =
+      typeof overrideSaved?.lat === 'number'
+        ? overrideSaved.lat
+        : customer.location?.lat;
+    const nextLong =
+      typeof overrideSaved?.long === 'number'
+        ? overrideSaved.long
+        : customer.location?.long;
+    const nextContactName =
+      overrideSaved?.contactName ?? customer.location?.contactName;
+    const nextContactPhone =
+      overrideSaved?.contactPhone ?? customer.location?.contactPhone;
 
     setAddressError(null);
     setSavingAddress(true);
@@ -251,6 +276,8 @@ export function HomeServicesTab({
           name: customer.name || user.displayName || 'Resident',
           email: customer.email || user.email || '',
           mobileNumber: customer.mobileNumber || user.phoneNumber || '',
+          alternateMobile:
+            customer.alternateMobile ?? customer.alternateMobileNumber,
           gender:
             customer.gender === 'Female' || customer.gender === 'Other'
               ? customer.gender
@@ -258,8 +285,10 @@ export function HomeServicesTab({
           dateOfBirth: customer.dateOfBirth || '1995-01-01',
           location: {
             address: nextAddress,
-            lat: customer.location?.lat,
-            long: customer.location?.long,
+            contactName: nextContactName,
+            contactPhone: nextContactPhone,
+            lat: nextLat,
+            long: nextLong,
           },
         },
         customer,
@@ -269,14 +298,108 @@ export function HomeServicesTab({
       } else {
         onCustomerUpdated({
           ...customer,
-          location: { ...customer.location, address: nextAddress },
+          location: {
+            ...customer.location,
+            address: nextAddress,
+            contactName: nextContactName,
+            contactPhone: nextContactPhone,
+            lat: nextLat,
+            long: nextLong,
+          },
         });
       }
       setAddressModalVisible(false);
+      setAddFormVisible(false);
     } catch (err) {
       setAddressError(
         (err as { message?: string } | null)?.message ||
         'Failed to update address.',
+      );
+    } finally {
+      setSavingAddress(false);
+    }
+  };
+
+  const handleSaveNewHomeAddress = async (
+    formPayload: AddressFormSubmitPayload,
+  ) => {
+    if (!customer) {
+      setAddFormVisible(false);
+      return;
+    }
+    const existing = Array.isArray(customer.savedAddresses)
+      ? customer.savedAddresses
+      : [];
+    const updatedList = [
+      ...existing.map(a => ({ ...a, isDefault: false })),
+      {
+        _id: `addr-${Date.now()}`,
+        label: formPayload.label,
+        contactName: formPayload.contactName,
+        contactPhone: formPayload.contactPhone,
+        address: formPayload.address,
+        lat: formPayload.lat ?? null,
+        long: formPayload.long ?? null,
+        isDefault: true,
+      },
+    ];
+
+    setAddressError(null);
+    setSavingAddress(true);
+    try {
+      const result = await updateCustomerData(
+        user,
+        {
+          name: customer.name || user.displayName || 'Resident',
+          email: customer.email || user.email || '',
+          mobileNumber: customer.mobileNumber || user.phoneNumber || '',
+          alternateMobile:
+            customer.alternateMobile ?? customer.alternateMobileNumber,
+          gender:
+            customer.gender === 'Female' || customer.gender === 'Other'
+              ? customer.gender
+              : 'Male',
+          dateOfBirth: customer.dateOfBirth || '1995-01-01',
+          location: {
+            address: formPayload.address,
+            contactName: formPayload.contactName,
+            contactPhone: formPayload.contactPhone,
+            lat: formPayload.lat,
+            long: formPayload.long,
+          },
+          savedAddresses: updatedList,
+        },
+        customer,
+      );
+      if (result.data) {
+        onCustomerUpdated({
+          ...result.data,
+          savedAddresses:
+            Array.isArray(result.data.savedAddresses) &&
+            result.data.savedAddresses.length > 0
+              ? result.data.savedAddresses
+              : updatedList,
+        });
+      } else {
+        onCustomerUpdated({
+          ...customer,
+          location: {
+            ...customer.location,
+            address: formPayload.address,
+            contactName: formPayload.contactName,
+            contactPhone: formPayload.contactPhone,
+            lat: formPayload.lat,
+            long: formPayload.long,
+          },
+          savedAddresses: updatedList,
+        });
+      }
+      setAddFormVisible(false);
+      setAddressModalVisible(false);
+    } catch (err) {
+      setAddressError(
+        (err as { message?: string } | null)?.message ||
+          'Failed to save address.',
       );
     } finally {
       setSavingAddress(false);
@@ -607,7 +730,15 @@ export function HomeServicesTab({
                     key={saved._id || `saved-${idx}`}
                     style={styles.savedItem}
                     onPress={() =>
-                      saved.address ? handleSaveAddress(saved.address) : null
+                      saved.address
+                        ? handleSaveAddress({
+                            address: saved.address,
+                            contactName: saved.contactName || saved.name,
+                            contactPhone: saved.contactPhone || saved.phone,
+                            lat: saved.lat,
+                            long: saved.long,
+                          })
+                        : null
                     }
                     disabled={savingAddress}>
                     <Text style={styles.savedItemTitle}>
@@ -616,6 +747,17 @@ export function HomeServicesTab({
                     <Text style={styles.savedItemAddress} numberOfLines={2}>
                       {saved.address}
                     </Text>
+                    {saved.contactName || saved.name || saved.contactPhone || saved.phone ? (
+                      <Text style={styles.savedItemAddress} numberOfLines={1}>
+                        Attending:{' '}
+                        {[
+                          saved.contactName || saved.name,
+                          saved.contactPhone || saved.phone,
+                        ]
+                          .filter(Boolean)
+                          .join(' • ')}
+                      </Text>
+                    ) : null}
                   </TouchableOpacity>
                 ))}
               </View>
@@ -648,6 +790,17 @@ export function HomeServicesTab({
               </TouchableOpacity>
 
               <TouchableOpacity
+                testID="home-open-add-address-form-btn"
+                style={styles.gpsBtn}
+                onPress={() => {
+                  setAddressModalVisible(false);
+                  setAddFormVisible(true);
+                }}
+                disabled={savingAddress}>
+                <Text style={styles.gpsBtnText}>Pin on Map &amp; Contact</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
                 style={styles.saveAddrBtn}
                 onPress={() => handleSaveAddress()}
                 disabled={savingAddress}>
@@ -661,6 +814,18 @@ export function HomeServicesTab({
           </View>
         </View>
       </Modal>
+
+      <AddressFormModal
+        visible={addFormVisible}
+        defaultContactName={customer?.name || user.displayName || ''}
+        defaultContactPhone={customer?.mobileNumber || user.phoneNumber || ''}
+        initialLat={customer?.location?.lat}
+        initialLong={customer?.location?.long}
+        saving={savingAddress}
+        externalError={addressError}
+        onClose={() => setAddFormVisible(false)}
+        onSave={handleSaveNewHomeAddress}
+      />
     </View>
   );
 }
@@ -934,7 +1099,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 9,
     borderRadius: 999,
-    backgroundColor: colors.primary,
+    backgroundColor: gradients.buttonBackground,
+    backgroundImage: gradients.primaryCss,
   },
   retryButtonText: {
     fontFamily: typography.fontFamily,
@@ -1255,7 +1421,8 @@ const styles = StyleSheet.create({
   },
   saveAddrBtn: {
     flex: 1,
-    backgroundColor: colors.primary,
+    backgroundColor: gradients.buttonBackground,
+    backgroundImage: gradients.primaryCss,
     borderRadius: 12,
     paddingVertical: 12,
     alignItems: 'center',

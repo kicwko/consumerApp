@@ -27,10 +27,13 @@ import {
 import type { User } from '../services/firebaseAuth';
 import {
   getMemoryCachedCategories,
+  getMemoryCachedCategoriesMeta,
   getMemoryCachedCustomer,
+  getMemoryCachedCustomerMeta,
   hasApiDataChanged,
-  loadCachedHomeCategories,
-  loadCachedHomeCustomer,
+  isCacheStale,
+  loadCachedHomeCategoriesMeta,
+  loadCachedHomeCustomerMeta,
   saveCachedHomeCategories,
   saveCachedHomeCustomer,
 } from '../services/homeCacheService';
@@ -131,79 +134,123 @@ export function HomeScreen({
     }
   }, [initialCustomer, user.uid]);
 
-  const refreshCustomerFromDb = useCallback(async () => {
-    try {
-      const res = await getCustomerData(user);
-      if (res.data && hasApiDataChanged(customerRef.current, res.data)) {
-        customerRef.current = res.data;
-        setCustomer(res.data);
-        saveCachedHomeCustomer(user.uid, res.data);
+  const refreshCustomerFromDb = useCallback(
+    async (force = false) => {
+      if (!force) {
+        const cachedMeta =
+          getMemoryCachedCustomerMeta(user.uid) ??
+          (await loadCachedHomeCustomerMeta(user.uid));
+        if (cachedMeta && !isCacheStale(cachedMeta.lastFetchedAt)) {
+          return;
+        }
       }
-    } catch {
-      // Keep existing cached customer snapshot if background refresh fails.
-    }
-  }, [user]);
-
-  const loadServices = useCallback(async (isRefresh = false) => {
-    const hasCachedData = categoriesRef.current.length > 0;
-    if (isRefresh || hasCachedData) {
-      setRefreshingServices(true);
-    } else {
-      setLoadingServices(true);
-    }
-    setServicesError(null);
-
-    try {
-      const data = await getServiceCategories();
-      if (hasApiDataChanged(categoriesRef.current, data)) {
-        categoriesRef.current = data;
-        setCategories(data);
-        setSelectedCategoryId(prev => {
-          if (prev && data.some(c => c._id === prev)) {
-            return prev;
+      try {
+        const res = await getCustomerData(user);
+        if (res.data) {
+          await saveCachedHomeCustomer(user.uid, res.data, Date.now());
+          if (hasApiDataChanged(customerRef.current, res.data)) {
+            customerRef.current = res.data;
+            setCustomer(res.data);
           }
-          return data[0]?._id ?? null;
-        });
-        saveCachedHomeCategories(data);
+        }
+      } catch {
+        // Keep existing cached customer snapshot if background refresh fails.
       }
-    } catch (err) {
-      if (categoriesRef.current.length === 0) {
-        setServicesError(
-          (err as { message?: string } | null)?.message ??
-            'Unable to load services from the server.',
-        );
+    },
+    [user],
+  );
+
+  const loadServices = useCallback(
+    async (isRefresh = false, force = false) => {
+      if (!force) {
+        const cachedMeta =
+          getMemoryCachedCategoriesMeta() ??
+          (await loadCachedHomeCategoriesMeta());
+        if (
+          cachedMeta &&
+          cachedMeta.categories.length > 0 &&
+          !isCacheStale(cachedMeta.lastFetchedAt)
+        ) {
+          if (categoriesRef.current.length === 0) {
+            categoriesRef.current = cachedMeta.categories;
+            setCategories(cachedMeta.categories);
+            setSelectedCategoryId(
+              prev => prev ?? cachedMeta.categories[0]?._id ?? null,
+            );
+          }
+          setLoadingServices(false);
+          setRefreshingServices(false);
+          return;
+        }
       }
-    } finally {
-      setLoadingServices(false);
-      setRefreshingServices(false);
-    }
-  }, []);
+
+      const hasCachedData = categoriesRef.current.length > 0;
+      if (isRefresh && hasCachedData) {
+        setRefreshingServices(true);
+      } else if (!hasCachedData) {
+        setLoadingServices(true);
+      }
+      setServicesError(null);
+
+      try {
+        const data = await getServiceCategories();
+        await saveCachedHomeCategories(data, Date.now());
+        if (hasApiDataChanged(categoriesRef.current, data)) {
+          categoriesRef.current = data;
+          setCategories(data);
+          setSelectedCategoryId(prev => {
+            if (prev && data.some(c => c._id === prev)) {
+              return prev;
+            }
+            return data[0]?._id ?? null;
+          });
+        }
+      } catch (err) {
+        if (categoriesRef.current.length === 0) {
+          setServicesError(
+            (err as { message?: string } | null)?.message ??
+              'Unable to load services from the server.',
+          );
+        }
+      } finally {
+        setLoadingServices(false);
+        setRefreshingServices(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       if (!initialCustomer && !customerRef.current) {
-        const cachedCustomer = await loadCachedHomeCustomer(user.uid);
-        if (!cancelled && cachedCustomer) {
-          customerRef.current = cachedCustomer;
-          setCustomer(cachedCustomer);
+        const cachedCustomerMeta = await loadCachedHomeCustomerMeta(user.uid);
+        if (!cancelled && cachedCustomerMeta) {
+          customerRef.current = cachedCustomerMeta.customer;
+          setCustomer(cachedCustomerMeta.customer);
         }
       }
       if (!initialCustomer) {
-        refreshCustomerFromDb();
+        refreshCustomerFromDb(false);
       }
 
       if (categoriesRef.current.length === 0) {
-        const cachedCats = await loadCachedHomeCategories();
-        if (!cancelled && cachedCats && cachedCats.length > 0) {
-          categoriesRef.current = cachedCats;
-          setCategories(cachedCats);
-          setSelectedCategoryId(prev => prev ?? cachedCats[0]?._id ?? null);
+        const cachedCatsMeta = await loadCachedHomeCategoriesMeta();
+        if (
+          !cancelled &&
+          cachedCatsMeta &&
+          cachedCatsMeta.categories.length > 0
+        ) {
+          categoriesRef.current = cachedCatsMeta.categories;
+          setCategories(cachedCatsMeta.categories);
+          setSelectedCategoryId(
+            prev => prev ?? cachedCatsMeta.categories[0]?._id ?? null,
+          );
           setLoadingServices(false);
         }
       }
       if (!cancelled) {
-        loadServices(categoriesRef.current.length > 0);
+        loadServices(false, false);
       }
     })();
 
@@ -292,8 +339,10 @@ export function HomeScreen({
     setActiveTab(tab);
 
     if (tab === 'home') {
-      loadServices(true);
-      refreshCustomerFromDb();
+      loadServices(false, false);
+      refreshCustomerFromDb(false);
+    } else if (tab === 'settings') {
+      refreshCustomerFromDb(false);
     }
   };
 
@@ -373,8 +422,8 @@ export function HomeScreen({
             selectedCategoryId={selectedCategoryId}
             selectedMap={selectedMap}
             onRefresh={() => {
-              loadServices(true);
-              refreshCustomerFromDb();
+              loadServices(true, true);
+              refreshCustomerFromDb(true);
             }}
             onSelectCategory={handleSelectCategory}
             onClearSelections={handleClearSelections}
@@ -397,7 +446,12 @@ export function HomeScreen({
             user={user}
             customer={customer}
             displayName={displayName}
-            onRefreshCustomer={refreshCustomerFromDb}
+            onRefreshCustomer={() => refreshCustomerFromDb(true)}
+            onCustomerUpdated={updated => {
+              customerRef.current = updated;
+              setCustomer(updated);
+              saveCachedHomeCustomer(user.uid, updated);
+            }}
           />
         )}
       </View>

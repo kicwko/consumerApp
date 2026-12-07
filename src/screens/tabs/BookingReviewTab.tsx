@@ -141,6 +141,24 @@ export function BookingReviewTab({
     };
   }, [customer]);
 
+  const attendingContactLabel = useMemo(() => {
+    const activeSaved = customer?.savedAddresses?.find(a => a.isDefault);
+    const contactName =
+      customer?.location?.contactName?.trim() ||
+      activeSaved?.contactName?.trim() ||
+      activeSaved?.name?.trim() ||
+      '';
+    const contactPhone =
+      customer?.location?.contactPhone?.trim() ||
+      activeSaved?.contactPhone?.trim() ||
+      activeSaved?.phone?.trim() ||
+      '';
+    if (!contactName && !contactPhone) {
+      return '';
+    }
+    return [contactName, contactPhone].filter(Boolean).join(' • ');
+  }, [customer]);
+
   const updateQty = (key: string, delta: number) => {
     setQuantities(prev => {
       const current = prev[key] ?? 1;
@@ -340,6 +358,11 @@ export function BookingReviewTab({
             {secondaryAddress ? (
               <Text style={styles.secondaryAddr} numberOfLines={2}>
                 {secondaryAddress}
+              </Text>
+            ) : null}
+            {attendingContactLabel ? (
+              <Text style={styles.secondaryAddr} numberOfLines={1}>
+                Attending: {attendingContactLabel}
               </Text>
             ) : null}
           </View>

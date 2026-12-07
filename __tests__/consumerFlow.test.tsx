@@ -3,17 +3,19 @@
  */
 
 import React from 'react';
-import { Image, Text, TextInput, TouchableOpacity } from 'react-native';
+import { Alert, Image, Text, TextInput, TouchableOpacity } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import App from '../App';
 import { AgentSelectionTab } from '../src/screens/tabs/AgentSelectionTab';
+import { AddressFormModal } from '../src/components/AddressFormModal';
 import { BlockedStatusScreen } from '../src/screens/BlockedStatusScreen';
 import { HomeScreen } from '../src/screens/HomeScreen';
 import { NearbyAgentsMap } from '../src/components/NearbyAgentsMap';
 import { OrderProgressTab } from '../src/screens/tabs/OrderProgressTab';
 import { OrdersTab } from '../src/screens/tabs/OrdersTab';
 import { ProfileFormScreen } from '../src/screens/ProfileFormScreen';
+import { SettingsTab } from '../src/screens/tabs/SettingsTab';
 import { SignInScreen } from '../src/screens/SignInScreen';
 import {
   doesAgentProvideServices,
@@ -1536,7 +1538,9 @@ describe('HomeScreen services from DB & common header/footer', () => {
     });
   });
 
-  it('maintains Home API cache and refreshes on Home icon press only updating UI when data changes', async () => {
+  it('maintains Home & Settings API cache, skips API calls within 30s, and refreshes after 30s updating UI only on change', async () => {
+    let nowMs = 1_700_000_000_000;
+    const dateNowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowMs);
     let apiVersion = 1;
     const fetchMock = jest.fn(async (url: string) => {
       const urlStr = String(url);
@@ -1600,7 +1604,7 @@ describe('HomeScreen services from DB & common header/footer', () => {
       providerData: [{ providerId: 'google.com' }] as User['providerData'],
     });
 
-    // 1. Initial mount fetches and persists Home cache
+    // 1. Initial mount fetches and persists Home & Customer cache
     let renderer1!: ReactTestRenderer.ReactTestRenderer;
     await ReactTestRenderer.act(async () => {
       renderer1 = ReactTestRenderer.create(
@@ -1618,31 +1622,9 @@ describe('HomeScreen services from DB & common header/footer', () => {
       renderer1.unmount();
     });
 
-    // 2. Remount immediately renders cached categories before network resolves
-    let resolveDelayedCategories!: (val: unknown) => void;
-    globalThis.fetch = jest.fn(
-      (url: string) =>
-        new Promise(resolve => {
-          if (String(url).includes('/api/categories')) {
-            resolveDelayedCategories = resolve;
-          } else {
-            resolve({
-              ok: true,
-              status: 200,
-              json: async () => ({
-                success: true,
-                exists: true,
-                customerStatus: 'Active',
-                data: {
-                  consumerID: 'KWK-CONS-2026-5',
-                  name: 'Rohit Sharma',
-                  location: { address: 'Palm Heights, Tower B - 804' },
-                },
-              }),
-            });
-          }
-        }),
-    ) as unknown as typeof fetch;
+    // 2. Remount at +10s (< 30s) & switch Settings -> Home: uses cache with 0 API calls
+    nowMs += 10_000;
+    fetchMock.mockClear();
 
     let renderer2!: ReactTestRenderer.ReactTestRenderer;
     await ReactTestRenderer.act(async () => {
@@ -1651,9 +1633,9 @@ describe('HomeScreen services from DB & common header/footer', () => {
           <HomeScreen user={activeUser} />
         </SafeAreaProvider>,
       );
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
     });
 
-    // Cached services & address are visible immediately while network request is still pending
     const cachedText = renderer2.root
       .findAllByType(Text)
       .map(n => n.props.children)
@@ -1661,25 +1643,16 @@ describe('HomeScreen services from DB & common header/footer', () => {
       .join(' ');
     expect(cachedText).toContain('Electrician');
     expect(cachedText).toContain('Palm Heights, Tower B - 804');
+    expect(fetchMock).not.toHaveBeenCalled();
 
-    // Finish pending initial background fetch with identical data (apiVersion = 1)
+    const settingsBtn = renderer2.root.find(
+      n => n.props?.testID === 'footer-tab-settings',
+    );
     await ReactTestRenderer.act(async () => {
-      resolveDelayedCategories({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          success: true,
-          count: sampleDbCategories.length,
-          data: sampleDbCategories,
-        }),
-      });
+      settingsBtn.props.onPress();
       await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
     });
-
-    // 3. Switch to live mock returning updated DB data and tap Home icon
-    apiVersion = 3;
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-    fetchMock.mockClear();
+    expect(fetchMock).not.toHaveBeenCalled();
 
     const homeIconBtn = renderer2.root.find(
       n => n.props?.testID === 'footer-tab-home',
@@ -1688,8 +1661,41 @@ describe('HomeScreen services from DB & common header/footer', () => {
       homeIconBtn.props.onPress();
       await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
     });
+    expect(fetchMock).not.toHaveBeenCalled();
 
-    // Verify API was called again on Home icon click and UI updated with changed data
+    // 3. Advance > 30s (+25s -> 35s total): switching to Settings calls getCustomerData only
+    nowMs += 25_000;
+    apiVersion = 3;
+    fetchMock.mockClear();
+
+    await ReactTestRenderer.act(async () => {
+      settingsBtn.props.onPress();
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/consumers/getCustomerData'),
+      expect.objectContaining({ method: 'GET' }),
+    );
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      'https://kweecko.com/api/categories',
+      expect.anything(),
+    );
+    const settingsUpdatedText = renderer2.root
+      .findAllByType(Text)
+      .map(n => n.props.children)
+      .flat()
+      .join(' ');
+    expect(settingsUpdatedText).toContain('Skyline Towers, Flat 902');
+
+    // 4. Advance > 30s again and tap Home icon -> refreshes both categories & customer and updates UI
+    nowMs += 35_000;
+    fetchMock.mockClear();
+
+    await ReactTestRenderer.act(async () => {
+      homeIconBtn.props.onPress();
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+
     expect(fetchMock).toHaveBeenCalledWith(
       'https://kweecko.com/api/categories',
       expect.objectContaining({ method: 'GET' }),
@@ -1710,6 +1716,7 @@ describe('HomeScreen services from DB & common header/footer', () => {
     const updatedCache = await loadCachedHomeCategories();
     expect(updatedCache).toHaveLength(4);
 
+    dateNowSpy.mockRestore();
     await ReactTestRenderer.act(async () => {
       renderer2.unmount();
     });
@@ -2390,5 +2397,541 @@ describe('HomeScreen services from DB & common header/footer', () => {
     await ReactTestRenderer.act(async () => {
       renderer.unmount();
     });
+  });
+
+  it('renders redesigned SettingsTab with real DB resident profile, address switching/adding, alt mobile edit, and logout', async () => {
+    const updatedPayloads: Array<Record<string, unknown>> = [];
+    globalThis.fetch = jest.fn(async (url: string, options?: RequestInit) => {
+      if (String(url).includes('/api/consumers/updateCustomerData')) {
+        const body = JSON.parse(String(options?.body || '{}'));
+        updatedPayloads.push(body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              _id: 'cust-1',
+              consumerID: 'KWK-CONS-2026-5',
+              name: body.name,
+              email: body.email,
+              mobileNumber: body.mobileNumber,
+              alternateMobile: body.alternateMobile,
+              customerStatus: 'Active',
+              location: body.location,
+              savedAddresses: body.savedAddresses,
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    }) as unknown as typeof fetch;
+
+    const alertSpy = jest
+      .spyOn(Alert, 'alert')
+      .mockImplementation((_title, _msg, buttons) => {
+        const logoutBtn = buttons?.find(b => b.text === 'Logout');
+        logoutBtn?.onPress?.();
+      });
+
+    const onCustomerUpdated = jest.fn();
+    const activeUser = makeUser({
+      displayName: 'Aman Agarwal',
+      email: 'aman@example.com',
+      phoneNumber: '+919876543210',
+    });
+
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <SettingsTab
+          user={activeUser}
+          customer={{
+            _id: 'cust-1',
+            consumerID: 'KWK-CONS-2026-5',
+            name: 'Aman Agarwal',
+            email: 'aman@example.com',
+            mobileNumber: '9876543210',
+            alternateMobile: '9123456789',
+            customerStatus: 'Active',
+            location: { address: 'Palm Heights, Tower B - 804' },
+            savedAddresses: [
+              {
+                _id: 'addr-1',
+                label: 'Tower B, Flat 804',
+                address: 'Palm Heights, Sector 62, Gurugram',
+                isDefault: true,
+              },
+              {
+                _id: 'addr-2',
+                label: 'Villa 14, Silver Springs',
+                address: 'Sector 50, Gurugram',
+                isDefault: false,
+              },
+            ],
+          }}
+          displayName="Aman Agarwal"
+          onRefreshCustomer={jest.fn(async () => {})}
+          onCustomerUpdated={onCustomerUpdated}
+        />,
+      );
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+
+    const settingsTexts = renderer.root
+      .findAllByType(Text)
+      .map(n => n.props.children)
+      .flat()
+      .join(' ');
+    expect(settingsTexts).toContain('Aman Agarwal');
+    expect(settingsTexts).toContain('aman@example.com');
+    expect(settingsTexts).toContain('+91 98765 43210');
+    expect(settingsTexts).toContain('+91 91234 56789');
+    expect(settingsTexts).toContain('VERIFIED OWNERSHIP');
+    expect(settingsTexts).toContain('Tower B, Flat 804');
+    expect(settingsTexts).toContain('Villa 14, Silver Springs');
+    expect(settingsTexts).toContain('Logout from Kweecko');
+
+    // Edit CTA and Add Address CTA use primary gradient background
+    const editAltBtn = renderer.root.find(
+      n => n.props?.testID === 'settings-edit-alt-mobile-btn',
+    );
+    expect(editAltBtn.props.style?.backgroundImage).toContain('linear-gradient');
+    const addAddrBtn = renderer.root.find(
+      n => n.props?.testID === 'settings-add-address-btn',
+    );
+    expect(addAddrBtn.props.style?.backgroundImage).toContain('linear-gradient');
+
+    // Edit alternate mobile number: verifies maxLength=10 and digit-only clamping
+    await ReactTestRenderer.act(async () => {
+      editAltBtn.props.onPress();
+    });
+    const altInput = renderer.root.find(
+      n => n.props?.testID === 'settings-alt-mobile-input',
+    );
+    expect(altInput.props.maxLength).toBe(10);
+    await ReactTestRenderer.act(async () => {
+      altInput.props.onChangeText('99887abc7665511');
+    });
+    expect(
+      renderer.root.find(n => n.props?.testID === 'settings-alt-mobile-input')
+        .props.value,
+    ).toBe('9988776655');
+
+    await ReactTestRenderer.act(async () => {
+      await renderer.root
+        .find(n => n.props?.testID === 'settings-save-alt-mobile-btn')
+        .props.onPress();
+    });
+    expect(updatedPayloads[0].alternateMobile).toBe('9988776655');
+    expect(onCustomerUpdated).toHaveBeenCalled();
+
+    // Switch default address to Villa 14
+    await ReactTestRenderer.act(async () => {
+      await renderer.root
+        .find(n => n.props?.testID === 'settings-switch-address-1')
+        .props.onPress();
+    });
+    expect(
+      (updatedPayloads[1].location as { address?: string })?.address,
+    ).toBe('Sector 50, Gurugram');
+
+    // Verify Gate Pass Alerts and Payment Methods rows are removed
+    expect(
+      renderer.root.findAll(n => n.props?.testID === 'settings-gatepass-toggle')
+        .length,
+    ).toBe(0);
+    expect(
+      renderer.root.findAll(n => n.props?.testID === 'settings-payments-row')
+        .length,
+    ).toBe(0);
+
+    // Logout from Kweecko confirms & triggers signOutUser
+    mockSignOutUser.mockClear();
+    await ReactTestRenderer.act(async () => {
+      renderer.root
+        .find(n => n.props?.testID === 'settings-sign-out-btn')
+        .props.onPress();
+    });
+    expect(alertSpy).toHaveBeenCalled();
+    expect(mockSignOutUser).toHaveBeenCalledTimes(1);
+
+    alertSpy.mockRestore();
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('requires complete address, Name, 10-digit Phone and supports Pin Address on Map with /api/location/geocode', async () => {
+    const geocodeCalls: string[] = [];
+    globalThis.fetch = jest.fn(async (url: string) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/api/location/geocode')) {
+        geocodeCalls.push(urlStr);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              address: 'Distant Sector 150, Noida, Uttar Pradesh, 201310',
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    }) as unknown as typeof fetch;
+
+    const onSave = jest.fn(async () => {});
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <AddressFormModal
+          visible={true}
+          defaultContactName=""
+          defaultContactPhone=""
+          initialLat={28.6139}
+          initialLong={77.209}
+          onClose={jest.fn()}
+          onSave={onSave}
+        />,
+      );
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+
+    // Submitting without Name/Phone/Address is blocked
+    await ReactTestRenderer.act(async () => {
+      await renderer.root
+        .find(n => n.props?.testID === 'address-save-btn')
+        .props.onPress();
+    });
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Enter attending contact person Name and 10-digit Phone (caps at 10 digits)
+    await ReactTestRenderer.act(async () => {
+      renderer.root
+        .find(n => n.props?.testID === 'address-contact-name-input')
+        .props.onChangeText('Priya Mehta');
+      renderer.root
+        .find(n => n.props?.testID === 'address-contact-phone-input')
+        .props.onChangeText('981122334499');
+      renderer.root
+        .find(n => n.props?.testID === 'address-label-input')
+        .props.onChangeText('Parents Flat');
+    });
+    expect(
+      renderer.root.find(n => n.props?.testID === 'address-contact-phone-input')
+        .props.value,
+    ).toBe('9811223344');
+
+    // Tap "Pin Address on Map" link -> opens MapPinPickerModal and queries /api/location/geocode
+    await ReactTestRenderer.act(async () => {
+      renderer.root
+        .find(n => n.props?.testID === 'address-open-map-pin-btn')
+        .props.onPress();
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+    expect(geocodeCalls.length).toBeGreaterThan(0);
+
+    // Simulate dragging/panning map to a distant area -> triggers /api/location/geocode again
+    const dragSurface = renderer.root.find(
+      n => n.props?.testID === 'map-pin-drag-surface',
+    );
+    await ReactTestRenderer.act(async () => {
+      dragSurface.props.onResponderGrant?.({
+        nativeEvent: { locationX: 160, locationY: 135, touches: [] },
+        touchHistory: {
+          touchBank: [
+            {
+              touchActive: true,
+              startPageX: 160,
+              startPageY: 135,
+              currentPageX: 160,
+              currentPageY: 135,
+              previousPageX: 160,
+              previousPageY: 135,
+              startTimeStamp: 1,
+              currentTimeStamp: 1,
+              previousTimeStamp: 1,
+            },
+          ],
+          numberActiveTouches: 1,
+          indexOfSingleActiveTouch: 0,
+          mostRecentTimeStamp: 1,
+        },
+      });
+      dragSurface.props.onResponderMove?.({
+        nativeEvent: { locationX: 240, locationY: 95, touches: [] },
+        touchHistory: {
+          touchBank: [
+            {
+              touchActive: true,
+              startPageX: 160,
+              startPageY: 135,
+              currentPageX: 240,
+              currentPageY: 95,
+              previousPageX: 160,
+              previousPageY: 135,
+              startTimeStamp: 1,
+              currentTimeStamp: 2,
+              previousTimeStamp: 1,
+            },
+          ],
+          numberActiveTouches: 1,
+          indexOfSingleActiveTouch: 0,
+          mostRecentTimeStamp: 2,
+        },
+      });
+      dragSurface.props.onResponderRelease?.({
+        nativeEvent: { locationX: 240, locationY: 95, touches: [] },
+        touchHistory: {
+          touchBank: [
+            {
+              touchActive: false,
+              startPageX: 160,
+              startPageY: 135,
+              currentPageX: 240,
+              currentPageY: 95,
+              previousPageX: 240,
+              previousPageY: 95,
+              startTimeStamp: 1,
+              currentTimeStamp: 3,
+              previousTimeStamp: 2,
+            },
+          ],
+          numberActiveTouches: 0,
+          indexOfSingleActiveTouch: 0,
+          mostRecentTimeStamp: 3,
+        },
+      });
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+
+    const previewTexts = renderer.root
+      .findByProps({ testID: 'map-pin-preview-card' })
+      .findAllByType(Text)
+      .map(t => t.props.children)
+      .flat()
+      .join(' ');
+    expect(previewTexts).toContain(
+      'Distant Sector 150, Noida, Uttar Pradesh, 201310',
+    );
+
+    // Confirm pinned location -> populates complete address & pinned lat/long
+    await ReactTestRenderer.act(async () => {
+      renderer.root
+        .find(n => n.props?.testID === 'map-pin-confirm-btn')
+        .props.onPress();
+    });
+
+    expect(
+      renderer.root.find(n => n.props?.testID === 'address-complete-input')
+        .props.value,
+    ).toBe('Distant Sector 150, Noida, Uttar Pradesh, 201310');
+
+    // Save address -> passes Name, Phone, Complete Address, and Lat/Long
+    await ReactTestRenderer.act(async () => {
+      await renderer.root
+        .find(n => n.props?.testID === 'address-save-btn')
+        .props.onPress();
+    });
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        label: 'Parents Flat',
+        contactName: 'Priya Mehta',
+        contactPhone: '9811223344',
+        address: 'Distant Sector 150, Noida, Uttar Pradesh, 201310',
+        lat: expect.any(Number),
+        long: expect.any(Number),
+      }),
+    );
+
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('shows cached OrdersTab data on tab switch without refreshing before 30s, then calls API after 30s and updates only on change', async () => {
+    let nowMs = 1_700_000_000_000;
+    const dateNowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+    let apiOrders = [
+      {
+        _id: 'ord-cache-1',
+        orderId: 'KWK-ORD-C1',
+        agentId: 'KWK-AGNT-1',
+        agentName: 'Swapnil Srivastava',
+        taskTitle: 'Fan Repair',
+        totalPrice: 149,
+        paymentStatus: 'Completed',
+        status: 'In Transit',
+      },
+    ];
+
+    const fetchMock = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        count: apiOrders.length,
+        data: apiOrders,
+      }),
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    // 1. First visit -> fetches from API and caches
+    let r1!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      r1 = ReactTestRenderer.create(
+        <OrdersTab
+          customerPhone="9876543210"
+          selectedItems={[]}
+          onBrowseServices={jest.fn()}
+        />,
+      );
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      r1.root.findAll(n => n.props?.testID === 'order-history-card-KWK-ORD-C1')
+        .length,
+    ).toBeGreaterThan(0);
+    await ReactTestRenderer.act(async () => {
+      r1.unmount();
+    });
+
+    // 2. Switch back at +10s (< 30s) -> uses cache and does NOT call API
+    nowMs += 10_000;
+    fetchMock.mockClear();
+
+    let r2!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      r2 = ReactTestRenderer.create(
+        <OrdersTab
+          customerPhone="9876543210"
+          selectedItems={[]}
+          onBrowseServices={jest.fn()}
+        />,
+      );
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      r2.root.findAll(n => n.props?.testID === 'order-history-card-KWK-ORD-C1')
+        .length,
+    ).toBeGreaterThan(0);
+    await ReactTestRenderer.act(async () => {
+      r2.unmount();
+    });
+
+    // 3. Switch back at +31s (> 30s) with changed API data -> calls API and updates UI
+    nowMs += 25_000; // total +35s since initial fetch
+    apiOrders = [
+      ...apiOrders,
+      {
+        _id: 'ord-cache-2',
+        orderId: 'KWK-ORD-C2',
+        agentId: 'KWK-AGNT-2',
+        agentName: 'Amit Verma',
+        taskTitle: 'AC Inspection',
+        totalPrice: 299,
+        paymentStatus: 'Completed',
+        status: 'Accepted',
+      },
+    ];
+
+    let r3!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      r3 = ReactTestRenderer.create(
+        <OrdersTab
+          customerPhone="9876543210"
+          selectedItems={[]}
+          onBrowseServices={jest.fn()}
+        />,
+      );
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      r3.root.findAll(n => n.props?.testID === 'order-history-card-KWK-ORD-C2')
+        .length,
+    ).toBeGreaterThan(0);
+
+    dateNowSpy.mockRestore();
+    await ReactTestRenderer.act(async () => {
+      r3.unmount();
+    });
+  });
+});
+
+describe('Private Drive in-place upload script', () => {
+  it('mints RSA JWT and PATCHes an existing private Drive file ID in-place', () => {
+    const { execFileSync } = require('child_process');
+    const path = require('path');
+    const { pathToFileURL } = require('url');
+    const nodeProcess = (
+      globalThis as unknown as {
+        process: { execPath: string; cwd: () => string };
+      }
+    ).process;
+    const scriptUrl = pathToFileURL(
+      path.resolve(nodeProcess.cwd(), 'scripts/upload-to-drive-inplace.mjs'),
+    ).href;
+
+    const inlineTest = `
+      import crypto from 'node:crypto';
+      import assert from 'node:assert/strict';
+      const mod = await import(${JSON.stringify(scriptUrl)});
+      const { privateKey } = crypto.generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+      });
+      const saJson = JSON.stringify({
+        client_email: 'ci-bot@example.iam.gserviceaccount.com',
+        private_key: privateKey,
+      });
+      const calls = [];
+      const mockFetch = async (url, init) => {
+        calls.push({ url, method: init.method, headers: init.headers, body: init.body });
+        if (String(url).includes('oauth2.googleapis.com/token')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ access_token: 'mock-access-token' }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ id: 'FIXED_PRIVATE_FILE_ID', name: 'ConsumerApp-Android.apk' }),
+        };
+      };
+      const result = await mod.uploadDriveFileInPlace({
+        fileId: 'FIXED_PRIVATE_FILE_ID',
+        filePath: 'dist/ConsumerApp-Android.apk',
+        mimeType: 'application/vnd.android.package-archive',
+        serviceAccountJson: Buffer.from(saJson, 'utf8').toString('base64'),
+        fetchImpl: mockFetch,
+        readFileSyncImpl: () => Buffer.from('apk-binary-payload'),
+      });
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].method, 'PATCH');
+      assert.equal(
+        calls[1].url,
+        'https://www.googleapis.com/upload/drive/v3/files/FIXED_PRIVATE_FILE_ID?uploadType=media&supportsAllDrives=true',
+      );
+      assert.equal(calls[1].headers.Authorization, 'Bearer mock-access-token');
+      assert.equal(result.viewUrl, 'https://drive.google.com/file/d/FIXED_PRIVATE_FILE_ID/view');
+      console.log('DRIVE_INPLACE_OK');
+    `;
+
+    const stdout = execFileSync(
+      nodeProcess.execPath,
+      ['--input-type=module', '--eval', inlineTest],
+      { encoding: 'utf8' },
+    );
+    expect(stdout).toContain('DRIVE_INPLACE_OK');
   });
 });

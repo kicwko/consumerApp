@@ -697,7 +697,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 10,
     borderRadius: 999,
-    backgroundColor: colors.primary,
+    backgroundColor: gradients.buttonBackground,
+    backgroundImage: gradients.primaryCss,
   },
   retryBtnText: {
     fontFamily: typography.fontFamily,

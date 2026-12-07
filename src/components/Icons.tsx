@@ -287,6 +287,82 @@ export function SettingsIcon({ color = '#464555', size = 22, filled = false }: I
   );
 }
 
+/** Pencil edit icon. */
+export function EditIcon({ color = '#4F46E5', size = 14 }: IconProps) {
+  const scale = size / 14;
+  return (
+    <View style={[styles.box, { width: size, height: size, transform: [{ scale }] }]}>
+      <View
+        style={[
+          styles.editShaft,
+          { backgroundColor: color, transform: [{ rotate: '-45deg' }] },
+        ]}
+      />
+      <View
+        style={[
+          styles.editTip,
+          { borderRightColor: color, transform: [{ rotate: '-45deg' }] },
+        ]}
+      />
+    </View>
+  );
+}
+
+/** Mobile handset / call icon. */
+export function PhoneIcon({ color = '#4F46E5', size = 16 }: IconProps) {
+  const scale = size / 16;
+  return (
+    <View style={[styles.box, { width: size, height: size, transform: [{ scale }] }]}>
+      <View style={[styles.phoneFrame, { borderColor: color }]}>
+        <View style={[styles.phoneBtn, { backgroundColor: color }]} />
+      </View>
+    </View>
+  );
+}
+
+/** Apartment building icon for verified residence banner. */
+export function ApartmentIcon({ color = '#4F46E5', size = 17 }: IconProps) {
+  const scale = size / 17;
+  return (
+    <View style={[styles.box, { width: size, height: size, transform: [{ scale }] }]}>
+      <View style={[styles.aptMain, { borderColor: color }]}>
+        <View style={styles.aptWindowsRow}>
+          <View style={[styles.aptWin, { backgroundColor: color }]} />
+          <View style={[styles.aptWin, { backgroundColor: color }]} />
+        </View>
+        <View style={styles.aptWindowsRow}>
+          <View style={[styles.aptWin, { backgroundColor: color }]} />
+          <View style={[styles.aptWin, { backgroundColor: color }]} />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** Wallet / UPI payments icon. */
+export function WalletIcon({ color = '#4F46E5', size = 18 }: IconProps) {
+  const scale = size / 18;
+  return (
+    <View style={[styles.box, { width: size, height: size, transform: [{ scale }] }]}>
+      <View style={[styles.walletBody, { borderColor: color }]}>
+        <View style={[styles.walletClasp, { backgroundColor: color }]} />
+      </View>
+    </View>
+  );
+}
+
+/** Logout arrow-out-of-door icon. */
+export function LogoutIcon({ color = '#BA1A1A', size = 18 }: IconProps) {
+  const scale = size / 18;
+  return (
+    <View style={[styles.box, { width: size, height: size, transform: [{ scale }] }]}>
+      <View style={[styles.logoutDoor, { borderColor: color }]} />
+      <View style={[styles.logoutShaft, { backgroundColor: color }]} />
+      <View style={[styles.logoutHead, { borderColor: color }]} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   box: {
     alignItems: 'center',
@@ -648,5 +724,100 @@ const styles = StyleSheet.create({
     width: 4.5,
     height: 4.5,
     borderRadius: 2.25,
+  },
+  // Edit Pencil
+  editShaft: {
+    width: 9,
+    height: 2.5,
+    borderRadius: 1,
+  },
+  editTip: {
+    position: 'absolute',
+    left: 1.5,
+    bottom: 2,
+    width: 0,
+    height: 0,
+    borderTopWidth: 2,
+    borderBottomWidth: 2,
+    borderRightWidth: 3.5,
+    borderTopColor: 'transparent',
+    borderBottomColor: 'transparent',
+  },
+  // Phone
+  phoneFrame: {
+    width: 9.5,
+    height: 13.5,
+    borderRadius: 2,
+    borderWidth: 1.6,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    paddingBottom: 1.5,
+  },
+  phoneBtn: {
+    width: 2.2,
+    height: 2.2,
+    borderRadius: 1.1,
+  },
+  // Apartment
+  aptMain: {
+    width: 11,
+    height: 13.5,
+    borderWidth: 1.6,
+    borderTopLeftRadius: 2,
+    borderTopRightRadius: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2.2,
+  },
+  aptWindowsRow: {
+    flexDirection: 'row',
+    gap: 2.2,
+  },
+  aptWin: {
+    width: 2.2,
+    height: 2.2,
+    borderRadius: 0.5,
+  },
+  // Wallet
+  walletBody: {
+    width: 14.5,
+    height: 11.5,
+    borderWidth: 1.6,
+    borderRadius: 2.5,
+    justifyContent: 'center',
+    alignItems: 'flex-end',
+    paddingRight: 2,
+  },
+  walletClasp: {
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+  },
+  // Logout
+  logoutDoor: {
+    position: 'absolute',
+    left: 2,
+    width: 7,
+    height: 13,
+    borderWidth: 1.7,
+    borderRightWidth: 0,
+    borderTopLeftRadius: 2,
+    borderBottomLeftRadius: 2,
+  },
+  logoutShaft: {
+    position: 'absolute',
+    right: 3,
+    width: 7.5,
+    height: 1.8,
+    borderRadius: 1,
+  },
+  logoutHead: {
+    position: 'absolute',
+    right: 2.5,
+    width: 5,
+    height: 5,
+    borderTopWidth: 1.8,
+    borderRightWidth: 1.8,
+    transform: [{ rotate: '45deg' }],
   },
 });

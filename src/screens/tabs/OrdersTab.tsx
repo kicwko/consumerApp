@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   RefreshControl,
@@ -12,6 +12,13 @@ import { OrdersIcon } from '../../components/Icons';
 import type { SelectedServiceItem } from '../../components/SubServiceSheet';
 import { formatServicePrice } from '../../components/SubServiceSheet';
 import { getCustomerOrders, type OrderRecord } from '../../services/consumerApi';
+import {
+  getMemoryCachedOrders,
+  hasApiDataChanged,
+  isOrdersCacheStale,
+  loadCachedOrders,
+  saveCachedOrders,
+} from '../../services/homeCacheService';
 import { colors, elevation, gradients } from '../../theme/colors';
 import { typography } from '../../theme/typography';
 
@@ -31,8 +38,8 @@ type Props = {
 
 /**
  * Orders tab sharing the common AppHeader and AppFooter.
- * Fetches real orders for this consumer from MongoDB via GET /api/orders,
- * separating Canceled orders into their own tab.
+ * Hydrates immediately from cached orders, skips API refresh if refreshed within
+ * the last 30 seconds, and updates UI only when freshly fetched data changed.
  */
 export function OrdersTab({
   customerPhone = '',
@@ -40,44 +47,97 @@ export function OrdersTab({
   selectedItems,
   onBrowseServices,
 }: Props) {
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [loading, setLoading] = useState(false);
+  const initialMemoryEntry = getMemoryCachedOrders(customerPhone);
+  const [orders, setOrders] = useState<OrderRecord[]>(
+    initialMemoryEntry?.orders ?? [],
+  );
+  const [loading, setLoading] = useState(
+    Boolean(customerPhone.trim()) && !initialMemoryEntry,
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<OrdersSubTab>('active');
 
-  const loadOrders = useCallback(
-    async (isRefresh = false) => {
+  const ordersRef = useRef<OrderRecord[]>(orders);
+  ordersRef.current = orders;
+
+  const fetchOrdersFromApi = useCallback(
+    async (isManualRefresh: boolean, hasCachedSnapshot: boolean) => {
       if (!customerPhone.trim()) {
-        setOrders(latestOrder ? [latestOrder] : []);
+        setLoading(false);
+        setRefreshing(false);
         return;
       }
-      if (isRefresh) {
+      if (isManualRefresh) {
         setRefreshing(true);
-      } else {
+      } else if (!hasCachedSnapshot) {
         setLoading(true);
       }
       setError(null);
 
       try {
         const list = await getCustomerOrders(customerPhone);
-        setOrders(list);
+        await saveCachedOrders(customerPhone, list, Date.now());
+        if (hasApiDataChanged(ordersRef.current, list)) {
+          ordersRef.current = list;
+          setOrders(list);
+        }
       } catch (err) {
-        setError(
-          (err as { message?: string } | null)?.message ??
-            'Could not load your orders.',
-        );
+        if (!hasCachedSnapshot && ordersRef.current.length === 0) {
+          setError(
+            (err as { message?: string } | null)?.message ??
+              'Could not load your orders.',
+          );
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [customerPhone, latestOrder],
+    [customerPhone],
   );
 
   useEffect(() => {
-    loadOrders(false);
-  }, [loadOrders]);
+    let cancelled = false;
+    (async () => {
+      if (!customerPhone.trim()) {
+        setLoading(false);
+        return;
+      }
+
+      const cached =
+        getMemoryCachedOrders(customerPhone) ??
+        (await loadCachedOrders(customerPhone));
+      if (cancelled) {
+        return;
+      }
+
+      if (cached) {
+        if (hasApiDataChanged(ordersRef.current, cached.orders)) {
+          ordersRef.current = cached.orders;
+          setOrders(cached.orders);
+        }
+        setLoading(false);
+
+        // Only call API again if last refresh was more than 30 seconds ago
+        if (isOrdersCacheStale(cached.lastFetchedAt)) {
+          await fetchOrdersFromApi(false, true);
+        }
+      } else {
+        await fetchOrdersFromApi(false, false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [customerPhone, fetchOrdersFromApi]);
+
+  const loadOrders = useCallback(
+    (isRefresh = false) =>
+      fetchOrdersFromApi(isRefresh, ordersRef.current.length > 0),
+    [fetchOrdersFromApi],
+  );
 
   const mergedOrders = useMemo(() => {
     if (!latestOrder) {

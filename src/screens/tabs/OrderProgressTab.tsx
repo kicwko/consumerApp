@@ -30,7 +30,7 @@ import {
   type OrderRecord,
 } from '../../services/consumerApi';
 import type { User } from '../../services/firebaseAuth';
-import { colors, elevation } from '../../theme/colors';
+import { colors, elevation, gradients } from '../../theme/colors';
 import { typography } from '../../theme/typography';
 
 export type OrderFlowPhase =
@@ -189,6 +189,21 @@ export function OrderProgressTab({
     const customerEmail = (customer?.email || user.email || '').trim();
     const serviceAddress =
       customer?.location?.address?.trim() || 'Society Residential Address';
+    const activeSavedAddr = customer?.savedAddresses?.find(a => a.isDefault);
+    const attendingName =
+      customer?.location?.contactName?.trim() ||
+      activeSavedAddr?.contactName?.trim() ||
+      activeSavedAddr?.name?.trim() ||
+      '';
+    const attendingPhone =
+      customer?.location?.contactPhone?.trim() ||
+      activeSavedAddr?.contactPhone?.trim() ||
+      activeSavedAddr?.phone?.trim() ||
+      '';
+    const attendingSuffix =
+      attendingName || attendingPhone
+        ? ` • Attending: ${[attendingName, attendingPhone].filter(Boolean).join(' ')}`
+        : '';
 
     if (!customerPhone) {
       setErrorMessage(
@@ -219,9 +234,13 @@ export function OrderProgressTab({
       })
       .join(', ');
 
-    const description = entryNote.trim()
-      ? `${itemsSummary} • Entry Note: ${entryNote.trim()}`
-      : itemsSummary;
+    const description = [
+      itemsSummary,
+      entryNote.trim() ? `Entry Note: ${entryNote.trim()}` : '',
+      attendingSuffix ? attendingSuffix.replace(/^ • /, '') : '',
+    ]
+      .filter(Boolean)
+      .join(' • ');
 
     try {
       const created = await createOrder({
@@ -1194,7 +1213,8 @@ const styles = StyleSheet.create({
   retryBtn: {
     alignSelf: 'flex-start',
     marginTop: 4,
-    backgroundColor: colors.primaryDark,
+    backgroundColor: gradients.buttonBackground,
+    backgroundImage: gradients.primaryCss,
     borderRadius: 999,
     paddingHorizontal: 16,
     paddingVertical: 8,
@@ -1254,7 +1274,8 @@ const styles = StyleSheet.create({
   },
   primaryDoneBtn: {
     flex: 1,
-    backgroundColor: colors.primaryDark,
+    backgroundColor: gradients.buttonBackground,
+    backgroundImage: gradients.primaryCss,
     borderRadius: 999,
     paddingVertical: 13,
     alignItems: 'center',

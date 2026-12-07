@@ -9,6 +9,8 @@ export type LoginMethod = 'mobile' | 'google' | 'email';
 
 export type CustomerLocation = {
   address?: string;
+  contactName?: string;
+  contactPhone?: string;
   lat?: number;
   long?: number;
   latitude?: number;
@@ -26,6 +28,10 @@ export type CustomerSavedAddress = {
   _id?: string;
   label?: string;
   address?: string;
+  contactName?: string;
+  contactPhone?: string;
+  name?: string;
+  phone?: string;
   lat?: number | null;
   long?: number | null;
   flat?: string;
@@ -44,6 +50,8 @@ export type CustomerRecord = {
   name?: string;
   email?: string;
   mobileNumber?: string;
+  alternateMobile?: string;
+  alternateMobileNumber?: string;
   gender?: string;
   dateOfBirth?: string;
   location?: CustomerLocation;
@@ -264,13 +272,18 @@ export type UpdateCustomerDataPayload = {
   name: string;
   email: string;
   mobileNumber: string;
+  alternateMobile?: string;
+  alternateMobileNumber?: string;
   gender: 'Male' | 'Female' | 'Other';
   dateOfBirth: string;
   location: {
     address: string;
+    contactName?: string;
+    contactPhone?: string;
     lat?: number;
     long?: number;
   };
+  savedAddresses?: CustomerSavedAddress[];
   photo?: string;
   comment?: string;
 };
