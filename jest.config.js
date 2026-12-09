@@ -5,6 +5,6 @@ module.exports = {
   // react-native/@react-native/@react-native-community) to also transform
   // these packages instead of treating them as plain CommonJS.
   transformIgnorePatterns: [
-    'node_modules/(?!((jest-)?react-native|@react-native(-community)?|@react-native-firebase|@react-native-google-signin)/)',
+    'node_modules/(?!((jest-)?react-native|@react-native(-community)?|@react-native-firebase|@react-native-google-signin|react-native-image-picker)/)',
   ],
 };

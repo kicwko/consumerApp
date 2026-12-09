@@ -1,0 +1,360 @@
+name: Build & Publish Private Android & iOS Apps
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: TypeScript, Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Jest tests
+        run: npm test
+
+  build-android:
+    name: Build Android APK
+    needs: [checks]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build Android release APK
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Prepare ConsumerApp-Android.apk (sign if keystore secrets exist)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RAW_APK" ]; then
+            echo "Expected release APK at $RAW_APK"
+            exit 1
+          fi
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            KEYSTORE_FILE="$(mktemp)"
+            ALIGNED_APK="$(mktemp --suffix=.apk)"
+            cleanup() {
+              rm -f "$KEYSTORE_FILE" "$ALIGNED_APK"
+            }
+            trap cleanup EXIT
+
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            BUILD_TOOLS_DIR="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$RAW_APK" "$ALIGNED_APK"
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks "$KEYSTORE_FILE" \
+              --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" \
+              --out "dist/ConsumerApp-Android.apk" \
+              "$ALIGNED_APK"
+          else
+            cp "$RAW_APK" "dist/ConsumerApp-Android.apk"
+          fi
+
+      - name: Upload private workflow artifact (ConsumerApp-Android)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConsumerApp-Android
+          path: dist/ConsumerApp-Android.apk
+          overwrite: true
+          retention-days: 30
+
+  build-ios:
+    name: Build iOS IPA
+    needs: [checks]
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Ruby & Bundler (CocoaPods)
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Cache CocoaPods Pods
+        uses: actions/cache@v4
+        with:
+          path: ios/Pods
+          key: ${{ runner.os }}-pods-${{ hashFiles('ios/Podfile.lock', 'ios/Podfile', 'package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: bundle exec pod install --deployment || bundle exec pod install
+
+      - name: Build ConsumerApp-iOS.ipa (signed if Apple secrets exist, unsigned Release IPA otherwise)
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'ad-hoc' }}
+        run: |
+          mkdir -p dist
+          WORK_BUILD_DIR="$PWD/ios/build"
+          rm -rf "$WORK_BUILD_DIR"
+
+          if [ -n "$APPLE_CERTIFICATE_BASE64" ] && [ -n "$APPLE_PROVISIONING_PROFILE_BASE64" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 16)"
+            CERT_PATH="$RUNNER_TEMP/dist-cert.p12"
+            PROFILE_PATH="$RUNNER_TEMP/profile.mobileprovision"
+            EXPORT_PLIST="$RUNNER_TEMP/ExportOptions.plist"
+            EXPORT_DIR="$WORK_BUILD_DIR/export"
+
+            cleanup_signing() {
+              security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+              rm -f "$CERT_PATH" "$PROFILE_PATH" "$EXPORT_PLIST"
+            }
+            trap cleanup_signing EXIT
+
+            echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+            echo "$APPLE_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")
+            PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")
+            cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+            printf '%s\n' \
+              '<?xml version="1.0" encoding="UTF-8"?>' \
+              '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+              '<plist version="1.0">' \
+              '<dict>' \
+              '  <key>method</key>' \
+              "  <string>${IOS_EXPORT_METHOD}</string>" \
+              '  <key>teamID</key>' \
+              "  <string>${APPLE_TEAM_ID}</string>" \
+              '  <key>signingStyle</key>' \
+              '  <string>manual</string>' \
+              '  <key>provisioningProfiles</key>' \
+              '  <dict>' \
+              '    <key>com.kweecko.consumerapp</key>' \
+              "    <string>${PROFILE_NAME}</string>" \
+              '  </dict>' \
+              '</dict>' \
+              '</plist>' > "$EXPORT_PLIST"
+
+            xcodebuild \
+              -workspace ios/ConsumerApp.xcworkspace \
+              -scheme ConsumerApp \
+              -configuration Release \
+              -sdk iphoneos \
+              -archivePath "$WORK_BUILD_DIR/ConsumerApp.xcarchive" \
+              DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+              archive
+
+            xcodebuild \
+              -exportArchive \
+              -archivePath "$WORK_BUILD_DIR/ConsumerApp.xcarchive" \
+              -exportOptionsPlist "$EXPORT_PLIST" \
+              -exportPath "$EXPORT_DIR"
+
+            BUILT_IPA="$(find "$EXPORT_DIR" -maxdepth 1 -name '*.ipa' | head -n 1)"
+            if [ -z "$BUILT_IPA" ]; then
+              echo "Export succeeded but no .ipa found in $EXPORT_DIR"
+              exit 1
+            fi
+            cp "$BUILT_IPA" "dist/ConsumerApp-iOS.ipa"
+          else
+            xcodebuild \
+              -workspace ios/ConsumerApp.xcworkspace \
+              -scheme ConsumerApp \
+              -configuration Release \
+              -sdk iphoneos \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              CONFIGURATION_BUILD_DIR="$WORK_BUILD_DIR/Release-iphoneos" \
+              build
+
+            PAYLOAD_PARENT="$RUNNER_TEMP/ipa-stage"
+            rm -rf "$PAYLOAD_PARENT"
+            mkdir -p "$PAYLOAD_PARENT/Payload"
+            cp -R "$WORK_BUILD_DIR/Release-iphoneos/ConsumerApp.app" "$PAYLOAD_PARENT/Payload/ConsumerApp.app"
+            (cd "$PAYLOAD_PARENT" && zip -r -y "$GITHUB_WORKSPACE/dist/ConsumerApp-iOS.ipa" Payload)
+          fi
+
+      - name: Upload private workflow artifact (ConsumerApp-iOS)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConsumerApp-iOS
+          path: dist/ConsumerApp-iOS.ipa
+          overwrite: true
+          retention-days: 30
+
+  publish:
+    name: Update Fixed Private Links
+    needs: [build-android, build-ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ConsumerApp-Android
+          path: dist
+
+      - name: Download iOS IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ConsumerApp-iOS
+          path: dist
+
+      - name: Overwrite private Google Drive Android & iOS links in-place
+        env:
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          GDRIVE_ANDROID_FILE_ID: ${{ secrets.GDRIVE_ANDROID_FILE_ID }}
+          GDRIVE_IOS_FILE_ID: ${{ secrets.GDRIVE_IOS_FILE_ID }}
+        run: |
+          if [ -z "$GDRIVE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "Skipping Google Drive upload (GDRIVE_SERVICE_ACCOUNT_JSON not configured)."
+          else
+            if [ -n "$GDRIVE_ANDROID_FILE_ID" ]; then
+              node scripts/upload-to-drive-inplace.mjs \
+                --file-id "$GDRIVE_ANDROID_FILE_ID" \
+                --file-path "dist/ConsumerApp-Android.apk" \
+                --mime-type "application/vnd.android.package-archive"
+            fi
+            if [ -n "$GDRIVE_IOS_FILE_ID" ]; then
+              node scripts/upload-to-drive-inplace.mjs \
+                --file-id "$GDRIVE_IOS_FILE_ID" \
+                --file-path "dist/ConsumerApp-iOS.ipa" \
+                --mime-type "application/octet-stream"
+            fi
+          fi
+
+      - name: Overwrite private GitHub Release (latest-build) when repo is Private
+        if: ${{ github.event.repository.private }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-build"
+          NOTES="Latest private build from commit \`${GITHUB_SHA}\` on \`${GITHUB_REF_NAME}\`. These fixed URLs always point to the newest Android & iOS binaries."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/ConsumerApp-Android.apk" \
+              "dist/ConsumerApp-iOS.ipa" \
+              --clobber
+            gh release edit "$TAG" \
+              --title "Latest Private Build" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA"
+          else
+            gh release create "$TAG" \
+              "dist/ConsumerApp-Android.apk" \
+              "dist/ConsumerApp-iOS.ipa" \
+              --title "Latest Private Build" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA"
+          fi
+
+      - name: Publish permanent link summary
+        env:
+          GDRIVE_ANDROID_FILE_ID: ${{ secrets.GDRIVE_ANDROID_FILE_ID }}
+          GDRIVE_IOS_FILE_ID: ${{ secrets.GDRIVE_IOS_FILE_ID }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          {
+            echo "## Private App Build Links (\`${GITHUB_REF_NAME}\` @ \`${GITHUB_SHA::7}\`)"
+            echo ""
+            if [ -n "$GDRIVE_ANDROID_FILE_ID" ] || [ -n "$GDRIVE_IOS_FILE_ID" ]; then
+              echo "### Private Google Drive (Same Permanent Link Every Push)"
+              [ -n "$GDRIVE_ANDROID_FILE_ID" ] && echo "- **Android APK**: https://drive.google.com/file/d/${GDRIVE_ANDROID_FILE_ID}/view"
+              [ -n "$GDRIVE_IOS_FILE_ID" ] && echo "- **iOS IPA**: https://drive.google.com/file/d/${GDRIVE_IOS_FILE_ID}/view"
+              echo ""
+            fi
+            if [ "$IS_PRIVATE_REPO" = "true" ]; then
+              echo "### Private GitHub Release (Same Permanent Link Every Push)"
+              echo "- **Android APK**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/latest-build/ConsumerApp-Android.apk"
+              echo "- **iOS IPA**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/latest-build/ConsumerApp-iOS.ipa"
+              echo ""
+            else
+              echo "> **Privacy Guard Active:** This GitHub repository is currently **Public**, so \`latest-build\` GitHub Release publishing was skipped to avoid exposing binaries publicly."
+              echo "> Either switch the GitHub repository visibility to **Private** (enabling fixed private \`latest-build\` release URLs automatically) or configure \`GDRIVE_SERVICE_ACCOUNT_JSON\`, \`GDRIVE_ANDROID_FILE_ID\`, and \`GDRIVE_IOS_FILE_ID\` repository secrets."
+              echo ""
+            fi
+            echo "### Private GitHub Actions Artifacts (Requires Repo Sign-In)"
+            echo "- Run URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } >> "$GITHUB_STEP_SUMMARY"

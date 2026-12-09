@@ -24,8 +24,16 @@ jest.mock('../src/services/locationService', () => ({
   getCurrentLocation: async () => ({ latitude: 0, longitude: 0 }),
   formatCoordinates: () => '',
 }));
+jest.mock('react-native-image-picker', () => ({
+  launchCamera: async () => ({ didCancel: true }),
+}));
 // profileService pulls in @react-native-async-storage/async-storage, which
 // ships an ES module build Jest can't parse without extra config.
+jest.mock('@react-native-async-storage/async-storage', () => ({
+  getItem: async () => null,
+  setItem: async () => {},
+  removeItem: async () => {},
+}));
 jest.mock('../src/services/profileService', () => ({
   isProfileComplete: async () => false,
   saveProfile: async () => {},

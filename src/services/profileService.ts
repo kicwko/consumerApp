@@ -4,8 +4,12 @@ export type Gender = 'male' | 'female' | 'other';
 
 export type ProfileData = {
   name: string;
+  email?: string;
+  mobileNumber?: string;
   dob: string; // DD/MM/YYYY
   gender: Gender;
+  societyName?: string;
+  streetAddress?: string;
   address: string;
 };
 

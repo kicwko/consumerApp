@@ -10,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { GradientButton } from '../components/GradientButton';
 import { KweeckoLogo } from '../components/KweeckoLogo';
 import {
   confirmPhoneOtp,
@@ -53,38 +54,38 @@ export function SignInScreen({ onBack }: Props) {
     return () => clearInterval(timer);
   }, [resendCooldown]);
 
+  const handlePhoneChange = (text: string) => {
+    const digitsOnly = text.replace(/\D/g, '').slice(0, 10);
+    setPhoneNumber(digitsOnly);
+  };
+
   const getFullPhoneNumber = (): string => {
-    const rawNumber = phoneNumber.replace(/[\s\-()]/g, '');
-    if (rawNumber.startsWith('+')) {
-      return rawNumber;
-    }
     const code = countryCode.trim().startsWith('+')
       ? countryCode.trim()
       : `+${countryCode.trim()}`;
-    const localNumber = rawNumber.replace(/^0+/, '');
-    return `${code}${localNumber}`;
+    return `${code}${phoneNumber}`;
   };
 
   const handleSendOtp = async () => {
     setError(null);
-    const cleanedNumber = phoneNumber.replace(/[\s\-()]/g, '');
-    if (!cleanedNumber || cleanedNumber.length < 7) {
-      setError('Please enter a valid mobile number.');
+    if (!/^\d{10}$/.test(phoneNumber)) {
+      setError('Please enter a valid 10-digit mobile number.');
       return;
     }
 
     const fullPhone = getFullPhoneNumber();
     setSendingOtp(true);
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
-      // 15-second safety timeout so the UI never hangs indefinitely if Play Integrity/SMS delays
+      // 60-second safety timeout so Play Integrity and SMS verification have enough time to complete
       const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => {
+        timeoutId = setTimeout(() => {
           reject({
             code: 'auth/timeout',
             message:
               'Verification request timed out. Please check that Phone auth & SHA-256 are configured in Firebase, or use a Firebase Test Phone Number.',
           });
-        }, 15000);
+        }, 60000);
       });
 
       const confirmResult = await Promise.race([
@@ -97,6 +98,9 @@ export function SignInScreen({ onBack }: Props) {
     } catch (err) {
       setError(mapAuthError(err));
     } finally {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
       setSendingOtp(false);
     }
   };
@@ -156,6 +160,13 @@ export function SignInScreen({ onBack }: Props) {
     setStep('phone');
   };
 
+  const isLoading = sendingOtp || verifyingOtp || googleSubmitting;
+  const loadingMessage = verifyingOtp
+    ? 'Signing you in...'
+    : googleSubmitting
+      ? 'Signing in with Google...'
+      : 'Sending verification code...';
+
   return (
     <KeyboardAvoidingView
       style={styles.screen}
@@ -199,24 +210,19 @@ export function SignInScreen({ onBack }: Props) {
                 style={styles.phoneInput}
                 placeholder="10-digit mobile number"
                 placeholderTextColor={colors.textMuted}
-                keyboardType="phone-pad"
+                keyboardType="number-pad"
+                maxLength={10}
                 value={phoneNumber}
-                onChangeText={setPhoneNumber}
+                onChangeText={handlePhoneChange}
                 autoFocus
               />
             </View>
 
-            <TouchableOpacity
-              style={styles.primaryButton}
+            <GradientButton
+              label="Send OTP"
+              loading={sendingOtp}
               onPress={handleSendOtp}
-              disabled={sendingOtp}
-              activeOpacity={0.85}>
-              {sendingOtp ? (
-                <ActivityIndicator color={colors.white} />
-              ) : (
-                <Text style={styles.primaryButtonText}>Send OTP</Text>
-              )}
-            </TouchableOpacity>
+            />
           </View>
         ) : (
           <View style={styles.otpSection}>
@@ -240,17 +246,11 @@ export function SignInScreen({ onBack }: Props) {
               autoFocus
             />
 
-            <TouchableOpacity
-              style={styles.primaryButton}
+            <GradientButton
+              label="Verify & Sign In"
+              loading={verifyingOtp}
               onPress={handleVerifyOtp}
-              disabled={verifyingOtp}
-              activeOpacity={0.85}>
-              {verifyingOtp ? (
-                <ActivityIndicator color={colors.white} />
-              ) : (
-                <Text style={styles.primaryButtonText}>Verify & Sign In</Text>
-              )}
-            </TouchableOpacity>
+            />
 
             <View style={styles.resendRow}>
               <Text style={styles.resendHint}>Didn't receive the code?</Text>
@@ -296,6 +296,19 @@ export function SignInScreen({ onBack }: Props) {
           Policy.
         </Text>
       </ScrollView>
+
+      {isLoading && (
+        <View style={styles.loadingOverlay} testID="signin-loading-screen">
+          <KweeckoLogo compact />
+          <ActivityIndicator
+            color={colors.primaryContainer}
+            size="large"
+            style={styles.loadingSpinner}
+          />
+          <Text style={styles.loadingTitle}>{loadingMessage}</Text>
+          <Text style={styles.loadingSubtitle}>Please wait a moment</Text>
+        </View>
+      )}
     </KeyboardAvoidingView>
   );
 }
@@ -540,5 +553,33 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     textAlign: 'center',
     marginTop: 32,
+  },
+  loadingOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    zIndex: 20,
+  },
+  loadingSpinner: {
+    marginTop: 28,
+  },
+  loadingTitle: {
+    fontFamily: typography.fontFamily,
+    fontWeight: typography.weightSemibold,
+    fontSize: 17,
+    color: colors.onSurface,
+    marginTop: 18,
+  },
+  loadingSubtitle: {
+    fontFamily: typography.fontFamily,
+    fontSize: 13,
+    color: colors.onSurfaceVariant,
+    marginTop: 6,
   },
 });

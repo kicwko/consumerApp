@@ -1,6 +1,6 @@
 {
   "name": "ConsumerApp",
-  "version": "0.0.1",
+  "version": "2.0.1",
   "private": true,
   "scripts": {
     "android": "react-native run-android",
@@ -19,6 +19,7 @@
     "@react-native/new-app-screen": "0.88.1",
     "react": "19.3.0",
     "react-native": "0.88.1",
+    "react-native-image-picker": "^8.3.0",
     "react-native-safe-area-context": "^5.5.2"
   },
   "devDependencies": {
