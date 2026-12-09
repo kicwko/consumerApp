@@ -66,6 +66,9 @@ yarn-error.log
 # testing
 /coverage
 
+# Build outputs
+dist/
+
 # Yarn
 .yarn/*
 !.yarn/patches
