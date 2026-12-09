@@ -282,23 +282,26 @@ jobs:
           path: dist
 
       - name: Overwrite private Google Drive Android & iOS links in-place
-        if: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON != '' && (secrets.GDRIVE_ANDROID_FILE_ID != '' || secrets.GDRIVE_IOS_FILE_ID != '') }}
         env:
           GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
           GDRIVE_ANDROID_FILE_ID: ${{ secrets.GDRIVE_ANDROID_FILE_ID }}
           GDRIVE_IOS_FILE_ID: ${{ secrets.GDRIVE_IOS_FILE_ID }}
         run: |
-          if [ -n "$GDRIVE_ANDROID_FILE_ID" ]; then
-            node scripts/upload-to-drive-inplace.mjs \
-              --file-id "$GDRIVE_ANDROID_FILE_ID" \
-              --file-path "dist/ConsumerApp-Android.apk" \
-              --mime-type "application/vnd.android.package-archive"
-          fi
-          if [ -n "$GDRIVE_IOS_FILE_ID" ]; then
-            node scripts/upload-to-drive-inplace.mjs \
-              --file-id "$GDRIVE_IOS_FILE_ID" \
-              --file-path "dist/ConsumerApp-iOS.ipa" \
-              --mime-type "application/octet-stream"
+          if [ -z "$GDRIVE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "Skipping Google Drive upload (GDRIVE_SERVICE_ACCOUNT_JSON not configured)."
+          else
+            if [ -n "$GDRIVE_ANDROID_FILE_ID" ]; then
+              node scripts/upload-to-drive-inplace.mjs \
+                --file-id "$GDRIVE_ANDROID_FILE_ID" \
+                --file-path "dist/ConsumerApp-Android.apk" \
+                --mime-type "application/vnd.android.package-archive"
+            fi
+            if [ -n "$GDRIVE_IOS_FILE_ID" ]; then
+              node scripts/upload-to-drive-inplace.mjs \
+                --file-id "$GDRIVE_IOS_FILE_ID" \
+                --file-path "dist/ConsumerApp-iOS.ipa" \
+                --mime-type "application/octet-stream"
+            fi
           fi
 
       - name: Overwrite private GitHub Release (latest-build) when repo is Private
