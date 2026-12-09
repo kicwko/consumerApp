@@ -2,6 +2,7 @@ import type { User } from './firebaseAuth';
 
 export const API_BASE_URL = 'https://kweecko.com';
 const REQUEST_TIMEOUT_MS = 15000;
+export const MAX_SAVED_ADDRESSES = 5;
 
 export type CustomerStatus = 'Active' | 'Blocked' | 'New' | 'Pending' | string;
 
@@ -295,14 +296,43 @@ export type UpdateCustomerDataResult = {
 };
 
 export type GeocodeResult = {
+  house?: string;
+  road?: string;
   address?: string;
   street?: string;
   neighbourhood?: string;
   city?: string;
   state?: string;
+  region?: string;
+  country?: string;
   pincode?: string;
   postalCode?: string;
 };
+
+/** Formats a GeocodeResult into a single comma-separated readable address string. */
+export function formatGeocodeAddress(
+  geo: GeocodeResult | null | undefined,
+): string {
+  if (!geo) {
+    return '';
+  }
+  const direct = geo.address?.trim();
+  if (direct) {
+    return direct;
+  }
+  const parts = [
+    geo.house,
+    geo.road,
+    geo.street,
+    geo.neighbourhood,
+    geo.city,
+    geo.state || geo.region,
+    geo.pincode || geo.postalCode,
+  ]
+    .map(part => (typeof part === 'string' ? part.trim() : ''))
+    .filter(Boolean);
+  return Array.from(new Set(parts)).join(', ');
+}
 
 /** Strips formatting and leading Indian country code (+91) to a 10-digit number when applicable. */
 export function normalizeMobileNumber(raw: string): string {
@@ -531,26 +561,107 @@ export async function updateCustomerData(
   };
 }
 
-/** Reverse-geocodes GPS coordinates using GET /api/location/geocode. */
+async function reverseGeocodeNominatimFallback(
+  latitude: number,
+  longitude: number,
+): Promise<GeocodeResult | null> {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+      String(latitude),
+    )}&lon=${encodeURIComponent(String(longitude))}&addressdetails=1`;
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'KweeckoConsumerApp/2.0',
+        },
+      },
+      10000,
+    );
+    if (!response.ok) {
+      return null;
+    }
+    const json = (await parseJsonSafe(response)) as {
+      display_name?: string;
+      address?: {
+        house_number?: string;
+        road?: string;
+        neighbourhood?: string;
+        suburb?: string;
+        city?: string;
+        town?: string;
+        village?: string;
+        state_district?: string;
+        state?: string;
+        postcode?: string;
+        country?: string;
+      };
+    } | null;
+    if (!json) {
+      return null;
+    }
+    const addr = json.address || {};
+    const mapped: GeocodeResult = {
+      house: addr.house_number || '',
+      road: addr.road || '',
+      street: addr.road || addr.suburb || '',
+      neighbourhood: addr.neighbourhood || addr.suburb || '',
+      city: addr.city || addr.town || addr.village || addr.state_district || '',
+      state: addr.state || '',
+      postalCode: addr.postcode || '',
+      pincode: addr.postcode || '',
+      country: addr.country || '',
+      address: json.display_name || '',
+    };
+    return formatGeocodeAddress(mapped) ? mapped : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reverse-geocodes GPS coordinates using GET /api/location/geocode with Nominatim fallback. */
 export async function reverseGeocode(
   latitude: number,
   longitude: number,
 ): Promise<GeocodeResult | null> {
-  const url = `${API_BASE_URL}/api/location/geocode?lat=${encodeURIComponent(
-    String(latitude),
-  )}&lng=${encodeURIComponent(String(longitude))}`;
-  const response = await fetchWithTimeout(url, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
     return null;
   }
-  const json = (await parseJsonSafe(response)) as Record<string, unknown> | null;
-  if (!json || json.success === false) {
-    return null;
+
+  let primary: GeocodeResult | null = null;
+  try {
+    const url = `${API_BASE_URL}/api/location/geocode?lat=${encodeURIComponent(
+      String(latitude),
+    )}&lng=${encodeURIComponent(String(longitude))}`;
+    const response = await fetchWithTimeout(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (response.ok) {
+      const json = (await parseJsonSafe(response)) as Record<
+        string,
+        unknown
+      > | null;
+      if (json && json.success !== false) {
+        const candidate =
+          (json.data as GeocodeResult | null | undefined) ??
+          (typeof json.address === 'string' || typeof json.city === 'string'
+            ? (json as unknown as GeocodeResult)
+            : null);
+        if (candidate && formatGeocodeAddress(candidate)) {
+          return candidate;
+        }
+        primary = candidate ?? null;
+      }
+    }
+  } catch {
+    primary = null;
   }
-  return (json.data as GeocodeResult | null | undefined) ?? null;
+
+  const fallback = await reverseGeocodeNominatimFallback(latitude, longitude);
+  return fallback ?? primary;
 }
 
 /**

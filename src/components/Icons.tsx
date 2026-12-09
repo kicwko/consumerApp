@@ -363,6 +363,21 @@ export function LogoutIcon({ color = '#BA1A1A', size = 18 }: IconProps) {
   );
 }
 
+/** Trash bin delete icon. */
+export function TrashIcon({ color = '#BA1A1A', size = 16 }: IconProps) {
+  const scale = size / 16;
+  return (
+    <View style={[styles.box, { width: size, height: size, transform: [{ scale }] }]}>
+      <View style={[styles.trashHandle, { borderColor: color }]} />
+      <View style={[styles.trashLid, { backgroundColor: color }]} />
+      <View style={[styles.trashBin, { borderColor: color }]}>
+        <View style={[styles.trashRib, { backgroundColor: color }]} />
+        <View style={[styles.trashRib, { backgroundColor: color }]} />
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   box: {
     alignItems: 'center',
@@ -819,5 +834,37 @@ const styles = StyleSheet.create({
     borderTopWidth: 1.8,
     borderRightWidth: 1.8,
     transform: [{ rotate: '45deg' }],
+  },
+  // Trash
+  trashHandle: {
+    width: 5,
+    height: 2.5,
+    borderWidth: 1.4,
+    borderBottomWidth: 0,
+    borderTopLeftRadius: 1.5,
+    borderTopRightRadius: 1.5,
+  },
+  trashLid: {
+    width: 12,
+    height: 1.8,
+    borderRadius: 1,
+    marginBottom: 1,
+  },
+  trashBin: {
+    width: 10,
+    height: 9,
+    borderWidth: 1.5,
+    borderTopWidth: 0,
+    borderBottomLeftRadius: 2,
+    borderBottomRightRadius: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2.2,
+  },
+  trashRib: {
+    width: 1.4,
+    height: 5.5,
+    borderRadius: 0.7,
   },
 });

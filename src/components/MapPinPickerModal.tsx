@@ -10,7 +10,10 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { reverseGeocode } from '../services/consumerApi';
+import {
+  formatGeocodeAddress,
+  reverseGeocode,
+} from '../services/consumerApi';
 import { getCurrentLocation } from '../services/locationService';
 import { colors, elevation, gradients } from '../theme/colors';
 import { typography } from '../theme/typography';
@@ -124,17 +127,7 @@ export function MapPinPickerModal({
       if (reqId !== latestLookupIdRef.current) {
         return;
       }
-      const formatted =
-        geo?.address ||
-        [
-          geo?.street,
-          geo?.neighbourhood,
-          geo?.city,
-          geo?.state,
-          geo?.pincode || geo?.postalCode,
-        ]
-          .filter(Boolean)
-          .join(', ');
+      const formatted = formatGeocodeAddress(geo);
       if (formatted) {
         setResolvedAddress(formatted);
       } else {
@@ -156,22 +149,59 @@ export function MapPinPickerModal({
     if (!visible) {
       return;
     }
-    const nextLat =
+    const hasValidInitial =
       typeof initialLat === 'number' &&
       Number.isFinite(initialLat) &&
-      initialLat !== 0
-        ? initialLat
-        : DEFAULT_LAT;
-    const nextLng =
+      initialLat !== 0 &&
       typeof initialLong === 'number' &&
       Number.isFinite(initialLong) &&
-      initialLong !== 0
-        ? initialLong
-        : DEFAULT_LNG;
-    setCenter({ lat: nextLat, lng: nextLng });
+      initialLong !== 0;
+
+    if (hasValidInitial) {
+      const nextLat = initialLat as number;
+      const nextLng = initialLong as number;
+      setCenter({ lat: nextLat, lng: nextLng });
+      setZoom(15);
+      setResolvedAddress('');
+      fetchAddressForCoords(nextLat, nextLng);
+      return;
+    }
+
+    let cancelled = false;
+    setCenter({ lat: DEFAULT_LAT, lng: DEFAULT_LNG });
     setZoom(DEFAULT_ZOOM);
     setResolvedAddress('');
-    fetchAddressForCoords(nextLat, nextLng);
+    setLocatingGps(true);
+    setGeocodeError(null);
+
+    getCurrentLocation()
+      .then(coords => {
+        if (cancelled) {
+          return;
+        }
+        const live = {
+          lat: Number(coords.latitude.toFixed(6)),
+          lng: Number(coords.longitude.toFixed(6)),
+        };
+        setCenter(live);
+        setZoom(16);
+        fetchAddressForCoords(live.lat, live.lng);
+      })
+      .catch(() => {
+        if (cancelled) {
+          return;
+        }
+        fetchAddressForCoords(DEFAULT_LAT, DEFAULT_LNG);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLocatingGps(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [visible, initialLat, initialLong, fetchAddressForCoords]);
 
   const handleLayout = (event: LayoutChangeEvent) => {
@@ -259,7 +289,7 @@ export function MapPinPickerModal({
         const wrappedX = ((tx % numTiles) + numTiles) % numTiles;
         tiles.push({
           key: `${zoom}-${wrappedX}-${ty}`,
-          uri: `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/${zoom}/${ty}/${wrappedX}`,
+          uri: `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zoom}/${ty}/${wrappedX}`,
           left: tx * TILE_SIZE - topLeftWorldX,
           top: ty * TILE_SIZE - topLeftWorldY,
         });
@@ -278,7 +308,7 @@ export function MapPinPickerModal({
         lng: Number(coords.longitude.toFixed(6)),
       };
       setCenter(next);
-      setZoom(15);
+      setZoom(16);
       fetchAddressForCoords(next.lat, next.lng);
     } catch (err) {
       setGeocodeError(

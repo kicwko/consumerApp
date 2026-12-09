@@ -22,6 +22,8 @@ import {
   SwapIcon,
 } from '../../components/Icons';
 import {
+  formatGeocodeAddress,
+  MAX_SAVED_ADDRESSES,
   reverseGeocode,
   updateCustomerData,
   type CustomerRecord,
@@ -132,6 +134,10 @@ export function HomeServicesTab({
   const [addressInput, setAddressInput] = useState('');
   const [savingAddress, setSavingAddress] = useState(false);
   const [detectingGps, setDetectingGps] = useState(false);
+  const [detectedCoords, setDetectedCoords] = useState<{
+    lat: number;
+    long: number;
+  } | null>(null);
   const [addressError, setAddressError] = useState<string | null>(null);
 
   const filteredCategories = useMemo(
@@ -197,6 +203,7 @@ export function HomeServicesTab({
     setAddressInput(
       customer?.location?.address?.trim() || '',
     );
+    setDetectedCoords(null);
     setAddressError(null);
     setAddressModalVisible(true);
   };
@@ -206,22 +213,16 @@ export function HomeServicesTab({
     setDetectingGps(true);
     try {
       const coords = await getCurrentLocation();
+      setDetectedCoords({
+        lat: Number(coords.latitude.toFixed(6)),
+        long: Number(coords.longitude.toFixed(6)),
+      });
       const geo = await reverseGeocode(coords.latitude, coords.longitude);
-      const resolved =
-        geo?.address ||
-        [
-          geo?.street,
-          geo?.neighbourhood,
-          geo?.city,
-          geo?.state,
-          geo?.pincode || geo?.postalCode,
-        ]
-          .filter(Boolean)
-          .join(', ');
+      const resolved = formatGeocodeAddress(geo);
       if (resolved) {
         setAddressInput(resolved);
       } else {
-        setAddressError('Could not resolve address from GPS. Please type it.');
+        setAddressError('Coordinates captured. Could not resolve address from GPS — please type it.');
       }
     } catch (err) {
       setAddressError(
@@ -257,11 +258,11 @@ export function HomeServicesTab({
     const nextLat =
       typeof overrideSaved?.lat === 'number'
         ? overrideSaved.lat
-        : customer.location?.lat;
+        : detectedCoords?.lat ?? customer.location?.lat;
     const nextLong =
       typeof overrideSaved?.long === 'number'
         ? overrideSaved.long
-        : customer.location?.long;
+        : detectedCoords?.long ?? customer.location?.long;
     const nextContactName =
       overrideSaved?.contactName ?? customer.location?.contactName;
     const nextContactPhone =
@@ -789,16 +790,18 @@ export function HomeServicesTab({
                 )}
               </TouchableOpacity>
 
-              <TouchableOpacity
-                testID="home-open-add-address-form-btn"
-                style={styles.gpsBtn}
-                onPress={() => {
-                  setAddressModalVisible(false);
-                  setAddFormVisible(true);
-                }}
-                disabled={savingAddress}>
-                <Text style={styles.gpsBtnText}>Pin on Map &amp; Contact</Text>
-              </TouchableOpacity>
+              {(customer?.savedAddresses?.length ?? 0) < MAX_SAVED_ADDRESSES ? (
+                <TouchableOpacity
+                  testID="home-open-add-address-form-btn"
+                  style={styles.gpsBtn}
+                  onPress={() => {
+                    setAddressModalVisible(false);
+                    setAddFormVisible(true);
+                  }}
+                  disabled={savingAddress}>
+                  <Text style={styles.gpsBtnText}>Pin on Map &amp; Contact</Text>
+                </TouchableOpacity>
+              ) : null}
 
               <TouchableOpacity
                 style={styles.saveAddrBtn}
@@ -819,8 +822,8 @@ export function HomeServicesTab({
         visible={addFormVisible}
         defaultContactName={customer?.name || user.displayName || ''}
         defaultContactPhone={customer?.mobileNumber || user.phoneNumber || ''}
-        initialLat={customer?.location?.lat}
-        initialLong={customer?.location?.long}
+        initialLat={null}
+        initialLong={null}
         saving={savingAddress}
         externalError={addressError}
         onClose={() => setAddFormVisible(false)}

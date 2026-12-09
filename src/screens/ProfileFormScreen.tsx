@@ -14,9 +14,14 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GradientButton } from '../components/GradientButton';
 import { KweeckoLogo } from '../components/KweeckoLogo';
+import {
+  MapPinPickerModal,
+  type PinnedLocationResult,
+} from '../components/MapPinPickerModal';
 import { captureSelfie } from '../services/cameraService';
 import {
   formatDobToIso,
+  formatGeocodeAddress,
   formatIsoToDob,
   getLoginMethod,
   normalizeMobileNumber,
@@ -95,7 +100,9 @@ export function ProfileFormScreen({ user, existingCustomer, onComplete }: Props)
   const [mobileNumber, setMobileNumber] = useState(
     isMobileLocked
       ? authPhone
-      : existingCustomer?.mobileNumber?.trim() || authPhone,
+      : normalizeMobileNumber(existingCustomer?.mobileNumber || authPhone)
+          .replace(/\D/g, '')
+          .slice(0, 10),
   );
   const [dob, setDob] = useState(
     existingCustomer?.dateOfBirth
@@ -127,6 +134,7 @@ export function ProfileFormScreen({ user, existingCustomer, onComplete }: Props)
   const [capturingSelfie, setCapturingSelfie] = useState(false);
   const [photoFeedback, setPhotoFeedback] = useState<string | null>(null);
   const [detectingLocation, setDetectingLocation] = useState(false);
+  const [mapPickerVisible, setMapPickerVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -160,31 +168,52 @@ export function ProfileFormScreen({ user, existingCustomer, onComplete }: Props)
     setDetectingLocation(true);
     try {
       const detected = await getCurrentLocation();
-      setCoords(detected);
+      const nextCoords: Coordinates = {
+        latitude: Number(detected.latitude.toFixed(6)),
+        longitude: Number(detected.longitude.toFixed(6)),
+      };
+      setCoords(nextCoords);
 
       const geocoded = await reverseGeocode(
-        detected.latitude,
-        detected.longitude,
+        nextCoords.latitude,
+        nextCoords.longitude,
       );
-      const resolvedAddress =
-        geocoded?.address ||
-        [geocoded?.street, geocoded?.neighbourhood, geocoded?.city, geocoded?.state, geocoded?.pincode || geocoded?.postalCode]
-          .filter(Boolean)
-          .join(', ');
+      const resolvedAddress = formatGeocodeAddress(geocoded);
 
       if (resolvedAddress) {
         setStreetAddress(resolvedAddress);
-      } else if (!streetAddress.trim()) {
-        setStreetAddress(formatCoordinates(detected));
+      } else {
+        setError(
+          'GPS coordinates captured, but address lookup was unavailable. Please enter your locality or use Pin on Map.',
+        );
       }
     } catch (err) {
       setError(
         (err as { message?: string } | null)?.message ??
-        'Could not detect your location. Please enter your locality manually.',
+          'Could not detect your location. Please try Pin on Map or enter your locality manually.',
       );
     } finally {
       setDetectingLocation(false);
     }
+  };
+
+  const handleConfirmMapPin = (pinned: PinnedLocationResult) => {
+    setCoords({
+      latitude: Number(pinned.lat.toFixed(6)),
+      longitude: Number(pinned.long.toFixed(6)),
+    });
+    if (pinned.address.trim()) {
+      setStreetAddress(pinned.address.trim());
+    }
+    setError(null);
+    setMapPickerVisible(false);
+  };
+
+  const handleMobileChange = (text: string) => {
+    if (isMobileLocked) {
+      return;
+    }
+    setMobileNumber(text.replace(/\D/g, '').slice(0, 10));
   };
 
   const validate = (): string | null => {
@@ -196,7 +225,7 @@ export function ProfileFormScreen({ user, existingCustomer, onComplete }: Props)
       return 'Please enter a valid email address.';
     }
     const phoneDigits = normalizeMobileNumber(mobileNumber).replace(/\D/g, '');
-    if (phoneDigits.length < 10) {
+    if (phoneDigits.length !== 10) {
       return 'Please enter a valid 10-digit mobile number.';
     }
     const cleanDob = dob.trim();
@@ -227,8 +256,17 @@ export function ProfileFormScreen({ user, existingCustomer, onComplete }: Props)
     if (!streetAddress.trim()) {
       return 'Please enter your street or locality.';
     }
+    if (
+      !coords ||
+      !Number.isFinite(coords.latitude) ||
+      !Number.isFinite(coords.longitude)
+    ) {
+      return 'Please detect GPS or pin your location to capture Lat/Long.';
+    }
     return null;
   };
+
+  const isFormComplete = validate() === null;
 
   const handleSubmit = async () => {
     const validationError = validate();
@@ -460,11 +498,12 @@ export function ProfileFormScreen({ user, existingCustomer, onComplete }: Props)
                   styles.inputText,
                   isMobileLocked && styles.inputTextDisabled,
                 ]}
-                placeholder="+91 98765 43210"
+                placeholder={isMobileLocked ? '+91 98765 43210' : '10-digit mobile number'}
                 placeholderTextColor={colors.outline}
                 keyboardType="phone-pad"
+                maxLength={isMobileLocked ? undefined : 10}
                 value={mobileNumber}
-                onChangeText={setMobileNumber}
+                onChangeText={handleMobileChange}
                 editable={!isMobileLocked}
                 selectTextOnFocus={!isMobileLocked}
               />
@@ -548,44 +587,76 @@ export function ProfileFormScreen({ user, existingCustomer, onComplete }: Props)
           {/* GPS Location Card */}
           <View style={styles.gpsCard}>
             <View style={styles.gpsInfo}>
-              <Text style={styles.gpsTitle}>GPS Location</Text>
-              <Text style={styles.gpsSubtitle}>
+              <Text style={styles.gpsTitle}>GPS Location (Required)</Text>
+              <Text style={styles.gpsSubtitle} testID="profile-gps-coords-text">
                 {coords
                   ? formatCoordinates(coords)
-                  : 'Auto-fill your locality with device GPS'}
+                  : 'Detect GPS or Pin on Map to capture exact Lat/Long'}
               </Text>
             </View>
-            <TouchableOpacity
-              style={styles.gpsButton}
-              onPress={handleDetectLocation}
-              disabled={detectingLocation}
-              activeOpacity={0.85}>
-              {detectingLocation ? (
-                <ActivityIndicator color={colors.primaryContainer} size="small" />
-              ) : (
-                <Text style={styles.gpsButtonText}>
-                  {coords ? 'Recalibrate' : 'Detect GPS'}
-                </Text>
-              )}
-            </TouchableOpacity>
+            <View style={styles.gpsActionsCol}>
+              <TouchableOpacity
+                testID="profile-detect-gps-btn"
+                style={styles.gpsButton}
+                onPress={handleDetectLocation}
+                disabled={detectingLocation}
+                activeOpacity={0.85}>
+                {detectingLocation ? (
+                  <ActivityIndicator color={colors.primaryContainer} size="small" />
+                ) : (
+                  <Text style={styles.gpsButtonText}>
+                    {coords ? 'Recalibrate' : 'Detect GPS'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="profile-pin-map-btn"
+                style={styles.gpsSecondaryButton}
+                onPress={() => setMapPickerVisible(true)}
+                activeOpacity={0.85}>
+                <Text style={styles.gpsButtonText}>Pin on Map</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </ScrollView>
 
-      {/* Sticky Bottom Action Area */}
-      <View
-        style={[
-          styles.stickyFooter,
-          { paddingBottom: Math.max(insets.bottom, 16) },
-        ]}>
-        <GradientButton
-          label="Complete Profile"
-          rightSymbol={'\u2192'}
-          borderRadius={14}
-          loading={submitting}
-          onPress={handleSubmit}
-        />
-      </View>
+      {/* Sticky Bottom Action Area: only show CTA once all required details + Lat/Long are entered */}
+      {isFormComplete ? (
+        <View
+          style={[
+            styles.stickyFooter,
+            { paddingBottom: Math.max(insets.bottom, 16) },
+          ]}>
+          <GradientButton
+            label="Complete Profile"
+            rightSymbol={'\u2192'}
+            borderRadius={14}
+            loading={submitting}
+            onPress={handleSubmit}
+          />
+        </View>
+      ) : (
+        <View
+          testID="profile-incomplete-hint"
+          style={[
+            styles.stickyFooterHintBar,
+            { paddingBottom: Math.max(insets.bottom, 16) },
+          ]}>
+          <Text style={styles.incompleteHintText}>
+            Fill all required details (Name, Email, 10-digit Mobile, DOB,
+            Society, Address &amp; GPS Lat/Long) to unlock Complete Profile.
+          </Text>
+        </View>
+      )}
+
+      <MapPinPickerModal
+        visible={mapPickerVisible}
+        initialLat={coords?.latitude}
+        initialLong={coords?.longitude}
+        onClose={() => setMapPickerVisible(false)}
+        onConfirmPin={handleConfirmMapPin}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -906,7 +977,21 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderWidth: 1,
     borderColor: colors.primaryFixedDim,
-    minWidth: 92,
+    minWidth: 96,
+    alignItems: 'center',
+  },
+  gpsActionsCol: {
+    gap: 6,
+    alignItems: 'flex-end',
+  },
+  gpsSecondaryButton: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderWidth: 1,
+    borderColor: colors.surfaceContainerHigh,
+    minWidth: 96,
     alignItems: 'center',
   },
   gpsButtonText: {
@@ -922,5 +1007,19 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.surfaceContainerHigh,
     ...elevation.shadowMd,
+  },
+  stickyFooterHintBar: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    backgroundColor: colors.surfaceContainerLow,
+    borderTopWidth: 1,
+    borderTopColor: colors.surfaceContainerHigh,
+  },
+  incompleteHintText: {
+    fontFamily: typography.fontFamily,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.onSurfaceVariant,
+    textAlign: 'center',
   },
 });

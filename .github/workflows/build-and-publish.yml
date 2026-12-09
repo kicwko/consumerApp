@@ -154,8 +154,9 @@ jobs:
           IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'ad-hoc' }}
         run: |
           mkdir -p dist
-          WORK_BUILD_DIR="$PWD/ios/build"
-          rm -rf "$WORK_BUILD_DIR"
+          WORK_BUILD_DIR="$RUNNER_TEMP/ios-build"
+          DERIVED_DATA_DIR="$RUNNER_TEMP/DerivedData"
+          rm -rf "$WORK_BUILD_DIR" "$DERIVED_DATA_DIR"
 
           if [ -n "$APPLE_CERTIFICATE_BASE64" ] && [ -n "$APPLE_PROVISIONING_PROFILE_BASE64" ] && [ -n "$APPLE_TEAM_ID" ]; then
             KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
@@ -210,6 +211,7 @@ jobs:
               -scheme ConsumerApp \
               -configuration Release \
               -sdk iphoneos \
+              -derivedDataPath "$DERIVED_DATA_DIR" \
               -archivePath "$WORK_BUILD_DIR/ConsumerApp.xcarchive" \
               DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
               PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
@@ -233,16 +235,22 @@ jobs:
               -scheme ConsumerApp \
               -configuration Release \
               -sdk iphoneos \
+              -derivedDataPath "$DERIVED_DATA_DIR" \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGN_IDENTITY="" \
-              CONFIGURATION_BUILD_DIR="$WORK_BUILD_DIR/Release-iphoneos" \
               build
+
+            BUILT_APP="$DERIVED_DATA_DIR/Build/Products/Release-iphoneos/ConsumerApp.app"
+            if [ ! -d "$BUILT_APP" ]; then
+              echo "Expected Release app bundle at $BUILT_APP"
+              exit 1
+            fi
 
             PAYLOAD_PARENT="$RUNNER_TEMP/ipa-stage"
             rm -rf "$PAYLOAD_PARENT"
             mkdir -p "$PAYLOAD_PARENT/Payload"
-            cp -R "$WORK_BUILD_DIR/Release-iphoneos/ConsumerApp.app" "$PAYLOAD_PARENT/Payload/ConsumerApp.app"
+            cp -R "$BUILT_APP" "$PAYLOAD_PARENT/Payload/ConsumerApp.app"
             (cd "$PAYLOAD_PARENT" && zip -r -y "$GITHUB_WORKSPACE/dist/ConsumerApp-iOS.ipa" Payload)
           fi
 

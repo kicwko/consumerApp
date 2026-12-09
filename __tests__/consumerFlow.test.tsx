@@ -29,7 +29,9 @@ import {
   isAgentActiveAndOnDuty,
   isCustomerBlocked,
   isCustomerNew,
+  MAX_SAVED_ADDRESSES,
   normalizeMobileNumber,
+  reverseGeocode,
   updateCustomerData,
   type AgentRecord,
 } from '../src/services/consumerApi';
@@ -339,16 +341,30 @@ describe('ProfileFormScreen prefill & lock rules', () => {
     expect(mobileInput?.props.editable).toBe(true);
   });
 
-  it('submits filled form to updateCustomerData and calls onComplete', async () => {
-    const fetchMock = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        success: true,
-        message: 'Customer data updated successfully.',
-        data: { name: 'Rohit Sharma' },
-      }),
-    }));
+  it('hides Complete Profile CTA until required details & GPS lat/long are entered, caps mobile to 10 digits, and submits', async () => {
+    const fetchMock = jest.fn(async (url: string) => {
+      if (String(url).includes('/api/location/geocode')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              address: '27th Main Rd, HSR Layout',
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          message: 'Customer data updated successfully.',
+          data: { name: 'Rohit Sharma' },
+        }),
+      };
+    });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const googleUser = makeUser({
@@ -367,40 +383,74 @@ describe('ProfileFormScreen prefill & lock rules', () => {
       );
     });
 
+    const findSubmitBtn = () =>
+      renderer.root
+        .findAllByType(TouchableOpacity)
+        .find(t =>
+          t
+            .findAllByType(Text)
+            .some(txt => txt.props.children === 'Complete Profile'),
+        );
+
+    // Complete Profile CTA must stay hidden until all required fields & Lat/Long exist
+    expect(findSubmitBtn()).toBeUndefined();
+    expect(
+      renderer.root.findAll(n => n.props?.testID === 'profile-incomplete-hint')
+        .length,
+    ).toBeGreaterThan(0);
+
     const inputs = renderer.root.findAllByType(TextInput);
     const mobileInput = inputs.find(i => i.props.keyboardType === 'phone-pad')!;
     const dobInput = inputs.find(i => i.props.placeholder === 'DD/MM/YYYY')!;
     const societyInput = inputs.find(
       i => i.props.placeholder === 'e.g. Prestige Lakeview, Flat 402',
     )!;
-    const streetInput = inputs.find(
-      i => i.props.placeholder === 'Locality, Landmark',
-    )!;
 
-    const touchables = renderer.root.findAllByType(TouchableOpacity);
-    const malePill = touchables.find(t =>
-      t.findAllByType(Text).some(txt => txt.props.children === 'Male'),
-    )!;
-    const submitBtn = touchables.find(t =>
-      t.findAllByType(Text).some(txt => txt.props.children === 'Complete Profile'),
-    )!;
+    // Mobile input restricts to max 10 digits
+    expect(mobileInput.props.maxLength).toBe(10);
+    await ReactTestRenderer.act(async () => {
+      mobileInput.props.onChangeText('9876543210999');
+    });
+    expect(
+      renderer.root
+        .findAllByType(TextInput)
+        .find(i => i.props.keyboardType === 'phone-pad')?.props.value,
+    ).toBe('9876543210');
+
+    const malePill = renderer.root
+      .findAllByType(TouchableOpacity)
+      .find(t =>
+        t.findAllByType(Text).some(txt => txt.props.children === 'Male'),
+      )!;
 
     await ReactTestRenderer.act(async () => {
-      mobileInput.props.onChangeText('9876543210');
       dobInput.props.onChangeText('14081994');
       malePill.props.onPress();
       societyInput.props.onChangeText('Palm Heights, Tower B - 804');
-      streetInput.props.onChangeText('27th Main Rd, HSR Layout');
     });
+
+    // Still hidden before GPS lat/long & address are resolved
+    expect(findSubmitBtn()).toBeUndefined();
+
+    // Detect GPS & reverse-geocode street address
+    await ReactTestRenderer.act(async () => {
+      await renderer.root
+        .find(n => n.props?.testID === 'profile-detect-gps-btn')
+        .props.onPress();
+    });
+
+    const submitBtn = findSubmitBtn();
+    expect(submitBtn).toBeDefined();
 
     await ReactTestRenderer.act(async () => {
-      await submitBtn.props.onPress();
+      await submitBtn!.props.onPress();
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const updateCall = fetchMock.mock.calls.find(call =>
+      String(call[0]).includes('/api/consumers/updateCustomerData'),
+    )!;
     const body = JSON.parse(
-      (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]
-        .body as string,
+      (updateCall as unknown as [string, RequestInit])[1].body as string,
     );
     expect(body).toEqual({
       name: 'Rohit Sharma',
@@ -410,21 +460,35 @@ describe('ProfileFormScreen prefill & lock rules', () => {
       dateOfBirth: '1994-08-14',
       location: {
         address: 'Palm Heights, Tower B - 804, 27th Main Rd, HSR Layout',
+        lat: 28.4421,
+        long: 77.0932,
       },
     });
     expect(onComplete).toHaveBeenCalledWith('Rohit Sharma');
   });
 
   it('defaults gender to Male, opens front camera for selfie, and uses 316deg gradient CTA', async () => {
-    const fetchMock = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        success: true,
-        message: 'Customer data updated successfully.',
-        data: { name: 'Rohit Sharma' },
-      }),
-    }));
+    const fetchMock = jest.fn(async (url: string) => {
+      if (String(url).includes('/api/location/geocode')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { address: 'HSR Layout, Bengaluru' },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          message: 'Customer data updated successfully.',
+          data: { name: 'Rohit Sharma' },
+        }),
+      };
+    });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     mockLaunchCamera.mockResolvedValueOnce({
@@ -451,17 +515,6 @@ describe('ProfileFormScreen prefill & lock rules', () => {
       );
     });
 
-    // Check gradient CTA bg color
-    const submitBtn = renderer.root
-      .findAllByType(TouchableOpacity)
-      .find(t =>
-        t.findAllByType(Text).some(txt => txt.props.children === 'Complete Profile'),
-      )!;
-    const flatStyle = Object.assign({}, ...[submitBtn.props.style].flat().filter(Boolean));
-    expect(flatStyle.backgroundImage).toBe(
-      'linear-gradient(316deg, #4555dc, #0eb4a7)',
-    );
-
     // Click change pic camera icon to open front camera
     const changePicBtn = renderer.root.find(
       node => node.props?.testID === 'change-pic-camera-btn',
@@ -482,7 +535,7 @@ describe('ProfileFormScreen prefill & lock rules', () => {
       .find(img => img.props.source?.uri === 'file:///tmp/selfie.jpg');
     expect(avatarImg).toBeTruthy();
 
-    // Fill remaining required fields without touching Gender (Male is default)
+    // Fill remaining required fields + detect GPS without touching Gender (Male is default)
     const inputs = renderer.root.findAllByType(TextInput);
     const nameInput = inputs.find(
       i => i.props.placeholder === 'Enter your official name',
@@ -492,28 +545,44 @@ describe('ProfileFormScreen prefill & lock rules', () => {
     const societyInput = inputs.find(
       i => i.props.placeholder === 'e.g. Prestige Lakeview, Flat 402',
     )!;
-    const streetInput = inputs.find(
-      i => i.props.placeholder === 'Locality, Landmark',
-    )!;
 
     await ReactTestRenderer.act(async () => {
       nameInput.props.onChangeText('Rohit Sharma');
       emailInput.props.onChangeText('rohit@example.com');
       dobInput.props.onChangeText('14081994');
       societyInput.props.onChangeText('Palm Heights');
-      streetInput.props.onChangeText('HSR Layout');
+      await renderer.root
+        .find(n => n.props?.testID === 'profile-detect-gps-btn')
+        .props.onPress();
     });
+
+    const submitBtn = renderer.root
+      .findAllByType(TouchableOpacity)
+      .find(t =>
+        t.findAllByType(Text).some(txt => txt.props.children === 'Complete Profile'),
+      )!;
+    const flatStyle = Object.assign(
+      {},
+      ...[submitBtn.props.style].flat().filter(Boolean),
+    );
+    expect(flatStyle.backgroundImage).toBe(
+      'linear-gradient(316deg, #4555dc, #0eb4a7)',
+    );
 
     await ReactTestRenderer.act(async () => {
       await submitBtn.props.onPress();
     });
 
+    const updateCall = fetchMock.mock.calls.find(call =>
+      String(call[0]).includes('/api/consumers/updateCustomerData'),
+    )!;
     const body = JSON.parse(
-      (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]
-        .body as string,
+      (updateCall as unknown as [string, RequestInit])[1].body as string,
     );
     expect(body.gender).toBe('Male');
     expect(body.photo).toBe('data:image/jpeg;base64,ZmFrZS1zZWxmaWU=');
+    expect(body.location.lat).toBe(28.4421);
+    expect(body.location.long).toBe(77.0932);
   });
 });
 
@@ -2933,5 +3002,214 @@ describe('Private Drive in-place upload script', () => {
       { encoding: 'utf8' },
     );
     expect(stdout).toContain('DRIVE_INPLACE_OK');
+  });
+});
+
+describe('Settings address delete, max capacity & auto-GPS reverse geocode', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    jest.clearAllMocks();
+  });
+
+  it('shows red Delete Address icon near Switch CTA, deletes saved address, and hides Add CTA at max capacity', async () => {
+    const updatedPayloads: Array<Record<string, unknown>> = [];
+    globalThis.fetch = jest.fn(async (_url: string, options?: RequestInit) => {
+      const body = JSON.parse(String(options?.body || '{}'));
+      updatedPayloads.push(body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            _id: 'cust-1',
+            name: body.name,
+            email: body.email,
+            mobileNumber: body.mobileNumber,
+            location: body.location,
+            savedAddresses: body.savedAddresses,
+          },
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    const alertSpy = jest
+      .spyOn(Alert, 'alert')
+      .mockImplementation((_title, _msg, buttons) => {
+        const delBtn = buttons?.find(b => b.text === 'Delete');
+        delBtn?.onPress?.();
+      });
+
+    const onCustomerUpdated = jest.fn();
+    const activeUser = makeUser({
+      displayName: 'Aman Agarwal',
+      email: 'aman@example.com',
+      phoneNumber: '+919876543210',
+    });
+
+    const maxAddresses = Array.from({ length: MAX_SAVED_ADDRESSES }, (_, i) => ({
+      _id: `addr-${i + 1}`,
+      label: `Flat ${i + 1}`,
+      address: `Tower ${i + 1}, Palm Heights, Gurugram`,
+      isDefault: i === 0,
+    }));
+
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <SettingsTab
+          user={activeUser}
+          customer={{
+            _id: 'cust-1',
+            name: 'Aman Agarwal',
+            email: 'aman@example.com',
+            mobileNumber: '9876543210',
+            location: { address: maxAddresses[0].address },
+            savedAddresses: maxAddresses,
+          }}
+          displayName="Aman Agarwal"
+          onRefreshCustomer={jest.fn(async () => {})}
+          onCustomerUpdated={onCustomerUpdated}
+        />,
+      );
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+
+    // At MAX_SAVED_ADDRESSES, Add Address CTA must be removed
+    expect(
+      renderer.root.findAll(n => n.props?.testID === 'settings-add-address-btn')
+        .length,
+    ).toBe(0);
+
+    // Delete button appears near Switch CTA on secondary item
+    const deleteBtn = renderer.root.find(
+      n => n.props?.testID === 'settings-delete-address-1',
+    );
+    await ReactTestRenderer.act(async () => {
+      await deleteBtn.props.onPress();
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+
+    expect(alertSpy).toHaveBeenCalled();
+    expect(updatedPayloads[0].savedAddresses).toHaveLength(
+      MAX_SAVED_ADDRESSES - 1,
+    );
+    expect(onCustomerUpdated).toHaveBeenCalled();
+
+    alertSpy.mockRestore();
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('auto-fetches GPS coordinates & address when AddressFormModal opens without initial coords and supports Nominatim fallback', async () => {
+    const fetchMock = jest.fn(async (url: string) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/api/location/geocode')) {
+        return {
+          ok: false,
+          status: 500,
+          json: async () => ({ success: false }),
+        };
+      }
+      if (urlStr.includes('nominatim.openstreetmap.org/reverse')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            display_name: 'DLF Phase 5, Sector 53, Gurugram, Haryana, 122002',
+            address: {
+              road: 'Golf Course Road',
+              city: 'Gurugram',
+              state: 'Haryana',
+              postcode: '122002',
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const geoDirect = await reverseGeocode(28.4421, 77.0932);
+    expect(geoDirect?.address).toContain('DLF Phase 5');
+
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <AddressFormModal
+          visible={true}
+          defaultContactName="Aman"
+          defaultContactPhone="9876543210"
+          initialLat={null}
+          initialLong={null}
+          onClose={jest.fn()}
+          onSave={jest.fn()}
+        />,
+      );
+      await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    });
+
+    const coordsText = renderer.root
+      .find(n => n.props?.testID === 'address-pinned-coords')
+      .findAllByType(Text)
+      .map(t => t.props.children)
+      .flat()
+      .join(' ');
+    expect(coordsText).toContain('28.442100, 77.093200');
+    expect(
+      renderer.root.find(n => n.props?.testID === 'address-complete-input').props
+        .value,
+    ).toContain('DLF Phase 5');
+
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('locationService accepts Android coarse permission and falls back to low-accuracy GPS on timeout', async () => {
+    const { PermissionsAndroid } = require('react-native');
+    const origReqMultiple = PermissionsAndroid.requestMultiple;
+    PermissionsAndroid.requestMultiple = jest.fn(async () => ({
+      [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION]:
+        PermissionsAndroid.RESULTS.DENIED,
+      [PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION]:
+        PermissionsAndroid.RESULTS.GRANTED,
+    }));
+
+    let attempt = 0;
+    const mockGeo = {
+      setRNConfiguration: jest.fn(),
+      requestAuthorization: jest.fn((ok?: () => void) => ok?.()),
+      getCurrentPosition: jest.fn(
+        (
+          onSuccess: (pos: {
+            coords: { latitude: number; longitude: number };
+          }) => void,
+          onError: (err: { code: number; message: string }) => void,
+        ) => {
+          attempt += 1;
+          if (attempt === 1) {
+            onError({ code: 3, message: 'Location request timed out' });
+          } else {
+            onSuccess({ coords: { latitude: 28.5355, longitude: 77.391 } });
+          }
+        },
+      ),
+    };
+
+    try {
+      await jest.isolateModulesAsync(async () => {
+        jest.doMock('@react-native-community/geolocation', () => mockGeo);
+        const realLoc = jest.requireActual('../src/services/locationService');
+        const coords = await realLoc.getCurrentLocation();
+        expect(coords).toEqual({ latitude: 28.5355, longitude: 77.391 });
+        expect(attempt).toBe(2);
+      });
+    } finally {
+      PermissionsAndroid.requestMultiple = origReqMultiple;
+    }
   });
 });

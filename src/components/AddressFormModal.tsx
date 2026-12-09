@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import {
+  formatGeocodeAddress,
   normalizeMobileNumber,
   reverseGeocode,
 } from '../services/consumerApi';
@@ -74,6 +75,7 @@ export function AddressFormModal({
   const [mapPickerVisible, setMapPickerVisible] = useState(false);
   const [detectingGps, setDetectingGps] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const addressEditedRef = useRef(false);
 
   useEffect(() => {
     if (!visible) {
@@ -86,18 +88,56 @@ export function AddressFormModal({
     setContactPhone(cleanPhone);
     setLabel(initialLabel.trim());
     setAddress(initialAddress.trim());
+    addressEditedRef.current = Boolean(initialAddress.trim());
+
+    const hasValidInitialCoords =
+      typeof initialLat === 'number' &&
+      Number.isFinite(initialLat) &&
+      initialLat !== 0 &&
+      typeof initialLong === 'number' &&
+      Number.isFinite(initialLong) &&
+      initialLong !== 0;
+
     setCoords({
-      lat:
-        typeof initialLat === 'number' && Number.isFinite(initialLat)
-          ? initialLat
-          : undefined,
-      long:
-        typeof initialLong === 'number' && Number.isFinite(initialLong)
-          ? initialLong
-          : undefined,
+      lat: hasValidInitialCoords ? (initialLat as number) : undefined,
+      long: hasValidInitialCoords ? (initialLong as number) : undefined,
     });
     setLocalError(null);
     setMapPickerVisible(false);
+
+    if (hasValidInitialCoords) {
+      return;
+    }
+
+    let cancelled = false;
+    setDetectingGps(true);
+    getCurrentLocation()
+      .then(async gps => {
+        if (cancelled) {
+          return;
+        }
+        const lat = Number(gps.latitude.toFixed(6));
+        const long = Number(gps.longitude.toFixed(6));
+        setCoords({ lat, long });
+
+        const geo = await reverseGeocode(lat, long);
+        const resolved = formatGeocodeAddress(geo);
+        if (!cancelled && resolved && !addressEditedRef.current) {
+          setAddress(resolved);
+        }
+      })
+      .catch(() => {
+        // Non-fatal on auto-detect; user can tap "Use Current GPS" or "Pin Address on Map".
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setDetectingGps(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     visible,
     defaultContactName,
@@ -122,18 +162,9 @@ export function AddressFormModal({
       setCoords({ lat, long });
 
       const geo = await reverseGeocode(lat, long);
-      const resolved =
-        geo?.address ||
-        [
-          geo?.street,
-          geo?.neighbourhood,
-          geo?.city,
-          geo?.state,
-          geo?.pincode || geo?.postalCode,
-        ]
-          .filter(Boolean)
-          .join(', ');
+      const resolved = formatGeocodeAddress(geo);
       if (resolved) {
+        addressEditedRef.current = true;
         setAddress(resolved);
       } else {
         setLocalError(
@@ -153,6 +184,7 @@ export function AddressFormModal({
   const handleConfirmMapPin = (pinned: PinnedLocationResult) => {
     setCoords({ lat: pinned.lat, long: pinned.long });
     if (pinned.address.trim()) {
+      addressEditedRef.current = true;
       setAddress(pinned.address.trim());
     }
     setLocalError(null);
@@ -196,11 +228,12 @@ export function AddressFormModal({
     typeof coords.lat === 'number' && typeof coords.long === 'number';
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}>
+    <>
+      <Modal
+        visible={visible && !mapPickerVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <Pressable style={styles.dismissLayer} onPress={onClose} />
         <View style={styles.card} testID="address-form-modal">
@@ -269,7 +302,10 @@ export function AddressFormModal({
                 testID="address-complete-input"
                 style={[styles.input, styles.inputMultiline]}
                 value={address}
-                onChangeText={setAddress}
+                onChangeText={text => {
+                  addressEditedRef.current = true;
+                  setAddress(text);
+                }}
                 placeholder="House/Flat No., Building, Street, Sector, City, Pincode"
                 placeholderTextColor={colors.outline}
                 multiline
@@ -340,15 +376,16 @@ export function AddressFormModal({
           </ScrollView>
         </View>
       </View>
+      </Modal>
 
       <MapPinPickerModal
-        visible={mapPickerVisible}
+        visible={visible && mapPickerVisible}
         initialLat={coords.lat ?? initialLat}
         initialLong={coords.long ?? initialLong}
         onClose={() => setMapPickerVisible(false)}
         onConfirmPin={handleConfirmMapPin}
       />
-    </Modal>
+    </>
   );
 }
 

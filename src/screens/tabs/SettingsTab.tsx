@@ -30,9 +30,11 @@ import {
   PhoneIcon,
   ShieldCheckIcon,
   SupportIcon,
+  TrashIcon,
 } from '../../components/Icons';
 import { captureSelfie } from '../../services/cameraService';
 import {
+  MAX_SAVED_ADDRESSES,
   normalizeMobileNumber,
   resolveMediaUrl,
   updateCustomerData,
@@ -117,6 +119,9 @@ export function SettingsTab({
   const [savingAddress, setSavingAddress] = useState(false);
   const [addressError, setAddressError] = useState<string | null>(null);
   const [switchingAddressIdx, setSwitchingAddressIdx] = useState<number | null>(
+    null,
+  );
+  const [deletingAddressIdx, setDeletingAddressIdx] = useState<number | null>(
     null,
   );
 
@@ -319,12 +324,111 @@ export function SettingsTab({
     }
   };
 
+  const executeDeleteAddress = async (targetIdx: number) => {
+    if (deletingAddressIdx !== null || switchingAddressIdx !== null) {
+      return;
+    }
+    const target = addressEntries[targetIdx];
+    if (!target) {
+      return;
+    }
+
+    const remainingRaw = addressEntries.filter((_, idx) => idx !== targetIdx);
+    const remaining: CustomerSavedAddress[] = remainingRaw.map((entry, idx) => ({
+      ...entry,
+      isDefault: remainingRaw.some(r => r.isDefault)
+        ? Boolean(entry.isDefault)
+        : idx === 0,
+    }));
+
+    const nextActive =
+      remaining.find(a => a.isDefault) ?? remaining[0] ?? null;
+    const nextLocation = nextActive
+      ? {
+          address: nextActive.address || '',
+          contactName: nextActive.contactName || nextActive.name,
+          contactPhone: nextActive.contactPhone || nextActive.phone,
+          lat:
+            typeof nextActive.lat === 'number' ? nextActive.lat : undefined,
+          long:
+            typeof nextActive.long === 'number' ? nextActive.long : undefined,
+        }
+      : { address: '' };
+
+    setDeletingAddressIdx(targetIdx);
+    try {
+      const payload = buildUpdatePayload(user, customer, {
+        ...(target.isDefault ? { location: nextLocation } : {}),
+        savedAddresses: remaining,
+      });
+      const res = await updateCustomerData(user, payload, customer);
+      if (res.data) {
+        onCustomerUpdated?.({
+          ...res.data,
+          savedAddresses: Array.isArray(res.data.savedAddresses)
+            ? res.data.savedAddresses
+            : remaining,
+        });
+      } else if (customer) {
+        onCustomerUpdated?.({
+          ...customer,
+          ...(target.isDefault ? { location: nextLocation } : {}),
+          savedAddresses: remaining,
+        });
+      }
+    } catch (err) {
+      Alert.alert(
+        'Could not delete address',
+        (err as { message?: string } | null)?.message ||
+          'Failed to delete saved address.',
+      );
+    } finally {
+      setDeletingAddressIdx(null);
+    }
+  };
+
+  const handleDeleteAddressPress = (targetIdx: number) => {
+    const target = addressEntries[targetIdx];
+    if (!target) {
+      return;
+    }
+    const labelName =
+      target.label?.trim() ||
+      target.address?.split(',')[0]?.trim() ||
+      'this address';
+    Alert.alert(
+      'Delete Address',
+      `Are you sure you want to remove ${labelName}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            executeDeleteAddress(targetIdx);
+          },
+        },
+      ],
+    );
+  };
+
+  const canAddAddress = addressEntries.length < MAX_SAVED_ADDRESSES;
+
   const openAddAddressModal = () => {
+    if (!canAddAddress) {
+      return;
+    }
     setAddressError(null);
     setAddressModalVisible(true);
   };
 
   const handleSaveNewAddress = async (formPayload: AddressFormSubmitPayload) => {
+    if (addressEntries.length >= MAX_SAVED_ADDRESSES) {
+      setAddressError(
+        `Maximum ${MAX_SAVED_ADDRESSES} addresses allowed. Delete an address first.`,
+      );
+      return;
+    }
     const makeDefault = addressEntries.length === 0;
     const newEntry: CustomerSavedAddress = {
       _id: `addr-${Date.now()}`,
@@ -544,7 +648,7 @@ export function SettingsTab({
               Saved Society Flats &amp; Addresses
             </Text>
             <Text style={styles.addressesCountText}>
-              {addressEntries.length}{' '}
+              {addressEntries.length} / {MAX_SAVED_ADDRESSES}{' '}
               {addressEntries.length === 1 ? 'Location' : 'Locations'}
             </Text>
           </View>
@@ -635,36 +739,53 @@ export function SettingsTab({
                       <CheckIcon color={colors.white} size={10} />
                     </View>
                   ) : (
-                    <TouchableOpacity
-                      testID={`settings-switch-address-${idx}`}
-                      style={styles.switchAddressBtn}
-                      onPress={() => handleSwitchAddress(idx)}
-                      disabled={isSwitching}
-                      activeOpacity={0.8}>
-                      {isSwitching ? (
-                        <ActivityIndicator color={colors.white} size="small" />
-                      ) : (
-                        <Text style={styles.switchAddressText}>Switch</Text>
-                      )}
-                    </TouchableOpacity>
+                    <View style={styles.addressActionsRow}>
+                      <TouchableOpacity
+                        testID={`settings-switch-address-${idx}`}
+                        style={styles.switchAddressBtn}
+                        onPress={() => handleSwitchAddress(idx)}
+                        disabled={isSwitching || deletingAddressIdx === idx}
+                        activeOpacity={0.8}>
+                        {isSwitching ? (
+                          <ActivityIndicator color={colors.white} size="small" />
+                        ) : (
+                          <Text style={styles.switchAddressText}>Switch</Text>
+                        )}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        testID={`settings-delete-address-${idx}`}
+                        accessibilityLabel="Delete Address"
+                        style={styles.deleteAddressBtn}
+                        onPress={() => handleDeleteAddressPress(idx)}
+                        disabled={isSwitching || deletingAddressIdx === idx}
+                        activeOpacity={0.8}>
+                        {deletingAddressIdx === idx ? (
+                          <ActivityIndicator color={colors.error} size="small" />
+                        ) : (
+                          <TrashIcon color={colors.error} size={15} />
+                        )}
+                      </TouchableOpacity>
+                    </View>
                   )}
                 </View>
               );
             })
           )}
 
-          <TouchableOpacity
-            testID="settings-add-address-btn"
-            style={styles.addAddressBtn}
-            onPress={openAddAddressModal}
-            activeOpacity={0.85}>
-            <View style={styles.addPlusCircle}>
-              <Text style={styles.addPlusGlyph}>+</Text>
-            </View>
-            <Text style={styles.addAddressBtnText}>
-              Add New Address / Flat
-            </Text>
-          </TouchableOpacity>
+          {canAddAddress ? (
+            <TouchableOpacity
+              testID="settings-add-address-btn"
+              style={styles.addAddressBtn}
+              onPress={openAddAddressModal}
+              activeOpacity={0.85}>
+              <View style={styles.addPlusCircle}>
+                <Text style={styles.addPlusGlyph}>+</Text>
+              </View>
+              <Text style={styles.addAddressBtnText}>
+                Add New Address / Flat
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       </View>
 
@@ -808,13 +929,13 @@ export function SettingsTab({
         </View>
       </Modal>
 
-      {/* Add New Address / Flat Modal with Name, Phone & Map Pin Picker */}
+      {/* Add New Address / Flat Modal with Name, Phone, Auto GPS & Map Pin Picker */}
       <AddressFormModal
         visible={addressModalVisible}
         defaultContactName={customer?.name || displayName}
         defaultContactPhone={customer?.mobileNumber || user.phoneNumber || ''}
-        initialLat={customer?.location?.lat}
-        initialLong={customer?.location?.long}
+        initialLat={null}
+        initialLong={null}
         saving={savingAddress}
         externalError={addressError}
         onClose={() => setAddressModalVisible(false)}
@@ -1240,6 +1361,23 @@ const styles = StyleSheet.create({
     backgroundImage: gradients.primaryCss,
     flexShrink: 0,
     ...elevation.shadowSm,
+  },
+  addressActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  deleteAddressBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.errorContainer,
+    borderWidth: 1,
+    borderColor: 'rgba(186, 26, 26, 0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   switchAddressText: {
     fontFamily: typography.fontFamily,
