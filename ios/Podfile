@@ -43,6 +43,18 @@ target 'ConsumerApp' do
         if deployment_target && deployment_target.to_f < min_ios_version_supported.to_f
           config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = min_ios_version_supported
         end
+
+        # react-native-image-picker references UTType/kUTType* without declaring
+        # MobileCoreServices in its podspec, which fails under dynamic frameworks.
+        if target.name == 'react-native-image-picker'
+          ldflags = config.build_settings['OTHER_LDFLAGS'] || '$(inherited)'
+          extra = ['-framework', 'MobileCoreServices', '-framework', 'UniformTypeIdentifiers']
+          if ldflags.is_a?(Array)
+            config.build_settings['OTHER_LDFLAGS'] = ldflags + extra
+          else
+            config.build_settings['OTHER_LDFLAGS'] = "#{ldflags} -framework MobileCoreServices -framework UniformTypeIdentifiers"
+          end
+        end
       end
     end
   end
